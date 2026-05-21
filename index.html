@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>StockPredict — AI 투자 분석 플랫폼</title>
+<style>
+:root{
+  --navy:#1a365d;--navy2:#2c5282;--navy3:#2b4c7e;
+  --green:#276749;--green2:#38a169;
+  --purple:#553c9a;--purple2:#6b46c1;
+  --red:#9b2335;--red2:#e53e3e;
+  --teal:#2c7a7b;--teal2:#319795;
+  --gold:#744210;--gold2:#b7791f;
+  --bg:#f0f4f8;--card:#fff;--text:#1a202c;--muted:#718096;--border:#e2e8f0;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:'Apple SD Gothic Neo','Malgun Gothic','Noto Sans KR',sans-serif;background:var(--bg);color:var(--text);line-height:1.6}
+
+/* ═══ HERO ═══ */
+.hero{background:linear-gradient(135deg,var(--navy) 0%,var(--navy2) 55%,#1e4080 100%);color:#fff;padding:64px 40px;text-align:center;position:relative;overflow:hidden}
+.hero::before{content:'';position:absolute;inset:0;background:url("data:image/svg+xml,%3Csvg width='60' height='60' viewBox='0 0 60 60' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' fill-rule='evenodd'%3E%3Cg fill='%23ffffff' fill-opacity='0.03'%3E%3Cpath d='M36 34v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zm0-30V0h-2v4h-4v2h4v4h2V6h4V4h-4zM6 34v-4H4v4H0v2h4v4h2v-4h4v-2H6zM6 4V0H4v4H0v2h4v4h2V6h4V4H6z'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E");pointer-events:none}
+.hero-badge{display:inline-block;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.2);padding:5px 14px;border-radius:99px;font-size:.78rem;letter-spacing:1px;text-transform:uppercase;margin-bottom:20px}
+.hero h1{font-size:2.8rem;font-weight:800;letter-spacing:-1px;line-height:1.2}
+.hero h1 span{color:#90cdf4}
+.hero p{font-size:1.05rem;opacity:.8;margin:14px 0 32px;max-width:600px;margin-left:auto;margin-right:auto}
+.hero-btns{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+.btn{padding:11px 26px;border-radius:8px;font-size:.9rem;font-weight:600;cursor:pointer;border:none;text-decoration:none;display:inline-flex;align-items:center;gap:6px;transition:transform .15s,box-shadow .15s}
+.btn:hover{transform:translateY(-1px);box-shadow:0 4px 16px rgba(0,0,0,.25)}
+.btn-primary{background:#fff;color:var(--navy)}
+.btn-outline{background:transparent;color:#fff;border:1px solid rgba(255,255,255,.4)}
+
+/* ═══ SECTION ═══ */
+.section{padding:56px 40px;max-width:1200px;margin:0 auto}
+.section-title{font-size:1.6rem;font-weight:700;margin-bottom:6px}
+.section-sub{color:var(--muted);font-size:.92rem;margin-bottom:32px}
+.divider{border:none;border-top:1px solid var(--border);margin:0}
+
+/* ═══ GRID ═══ */
+.grid-3{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+.grid-2{display:grid;grid-template-columns:repeat(2,1fr);gap:20px}
+@media(max-width:900px){.grid-3{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:600px){.grid-3,.grid-2{grid-template-columns:1fr}}
+
+/* ═══ PROJECT CARD ═══ */
+.project-card{background:var(--card);border-radius:14px;overflow:hidden;box-shadow:0 1px 4px rgba(0,0,0,.07);transition:transform .2s,box-shadow .2s;border:1px solid var(--border)}
+.project-card:hover{transform:translateY(-3px);box-shadow:0 8px 28px rgba(0,0,0,.12)}
+.card-header{padding:20px 22px 16px;border-bottom:1px solid var(--border)}
+.card-icon{font-size:2rem;margin-bottom:10px}
+.card-title{font-size:1.1rem;font-weight:700}
+.card-tag{display:inline-block;font-size:.68rem;font-weight:600;padding:2px 8px;border-radius:99px;margin-left:6px;vertical-align:middle;text-transform:uppercase;letter-spacing:.5px}
+.card-desc{color:var(--muted);font-size:.85rem;margin-top:6px;line-height:1.55}
+.card-body{padding:16px 22px 20px}
+.card-feature{display:flex;align-items:flex-start;gap:8px;margin-bottom:8px;font-size:.85rem}
+.card-feature .dot{width:7px;height:7px;border-radius:50%;margin-top:5px;flex-shrink:0}
+.card-footer{padding:0 22px 18px;display:flex;gap:8px;flex-wrap:wrap}
+.chip{font-size:.72rem;background:#edf2f7;color:#4a5568;padding:3px 9px;border-radius:99px;font-weight:500}
+
+/* ═══ AGENT CARDS ═══ */
+.agent-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+@media(max-width:900px){.agent-grid{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:500px){.agent-grid{grid-template-columns:1fr}}
+.agent-card{background:var(--card);border-radius:12px;padding:18px 18px 16px;display:flex;align-items:flex-start;gap:14px;border-left:4px solid;box-shadow:0 1px 4px rgba(0,0,0,.06);transition:transform .2s}
+.agent-card:hover{transform:translateX(4px)}
+.agent-emoji{font-size:1.8rem;flex-shrink:0;margin-top:2px}
+.agent-name{font-size:.97rem;font-weight:700}
+.agent-role{font-size:.73rem;color:var(--muted);margin:2px 0 6px}
+.agent-desc{font-size:.78rem;color:#4a5568;line-height:1.5}
+
+/* ═══ FLOW ═══ */
+.flow{display:flex;align-items:center;gap:0;flex-wrap:wrap;justify-content:center;margin:24px 0}
+.flow-step{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px;text-align:center;min-width:130px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
+.flow-step .step-num{font-size:.7rem;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
+.flow-step .step-title{font-size:.88rem;font-weight:600;margin:4px 0 2px}
+.flow-step .step-sub{font-size:.72rem;color:var(--muted)}
+.flow-arrow{font-size:1.2rem;color:var(--muted);padding:0 6px;flex-shrink:0}
+@media(max-width:700px){.flow{flex-direction:column}.flow-arrow{transform:rotate(90deg)}}
+
+/* ═══ CODE BLOCK ═══ */
+.code-wrap{background:#1a202c;border-radius:10px;overflow:hidden;margin:16px 0}
+.code-bar{background:#2d3748;padding:8px 16px;font-size:.75rem;color:#a0aec0;display:flex;align-items:center;gap:8px}
+.code-dot{width:10px;height:10px;border-radius:50%}
+pre{padding:16px;overflow-x:auto;font-size:.82rem;line-height:1.65;color:#e2e8f0;font-family:'SF Mono','Fira Code',monospace}
+pre .comment{color:#718096}
+pre .cmd{color:#68d391}
+pre .str{color:#fbd38d}
+pre .kw{color:#90cdf4}
+
+/* ═══ STATS BAR ═══ */
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:var(--border);border-radius:12px;overflow:hidden;margin:32px 0}
+.stat{background:var(--card);padding:24px;text-align:center}
+.stat-num{font-size:2rem;font-weight:800;color:var(--navy2)}
+.stat-label{font-size:.8rem;color:var(--muted);margin-top:4px}
+@media(max-width:600px){.stats{grid-template-columns:repeat(2,1fr)}}
+
+/* ═══ FOOTER ═══ */
+footer{background:var(--navy);color:rgba(255,255,255,.65);text-align:center;padding:28px;font-size:.78rem;margin-top:0}
+footer strong{color:#fff}
+
+/* ═══ ANIMATION ═══ */
+.fade-in{opacity:0;transform:translateY(20px);animation:fi .6s ease forwards}
+@keyframes fi{to{opacity:1;transform:none}}
+.fade-in:nth-child(1){animation-delay:.1s}
+.fade-in:nth-child(2){animation-delay:.2s}
+.fade-in:nth-child(3){animation-delay:.3s}
+.fade-in:nth-child(4){animation-delay:.4s}
+.fade-in:nth-child(5){animation-delay:.5s}
+.fade-in:nth-child(6){animation-delay:.6s}
+</style>
+</head>
+<body>
+
+<!-- ════ HERO ════ -->
+<section class="hero">
+  <div class="hero-badge">🇰🇷 Korean Stock AI Platform</div>
+  <h1>Stock<span>Predict</span></h1>
+  <p>AI 전문가들이 직접 토론하며 분석하는 한국 주식 투자 플랫폼.<br>Claude Opus 4.7 기반 6인 전문가 라운드테이블.</p>
+  <div class="hero-btns">
+    <a href="#roundtable" class="btn btn-primary">🏛️ 라운드테이블 보기</a>
+    <a href="#usage" class="btn btn-outline">📖 사용 방법</a>
+  </div>
+</section>
+
+<!-- ════ STATS ════ -->
+<div style="max-width:1200px;margin:0 auto;padding:0 40px">
+<div class="stats">
+  <div class="stat fade-in"><div class="stat-num">6</div><div class="stat-label">AI 전문가 에이전트</div></div>
+  <div class="stat fade-in"><div class="stat-num">8+</div><div class="stat-label">핵심 재무 지표 분석</div></div>
+  <div class="stat fade-in"><div class="stat-num">HTML</div><div class="stat-label">인터랙티브 보고서</div></div>
+  <div class="stat fade-in"><div class="stat-num">KRX</div><div class="stat-label">KOSPI · KOSDAQ 지원</div></div>
+</div>
+</div>
+
+<hr class="divider">
+
+<!-- ════ PROJECTS ════ -->
+<section class="section">
+  <div class="section-title">🗂️ 프로젝트 구성</div>
+  <div class="section-sub">StockPredict 플랫폼을 구성하는 핵심 모듈</div>
+
+  <div class="grid-3">
+
+    <!-- Project 1 -->
+    <div class="project-card fade-in">
+      <div class="card-header">
+        <div class="card-icon">🏛️</div>
+        <div class="card-title">AI 투자 라운드테이블
+          <span class="card-tag" style="background:#ebf8ff;color:#2b6cb0">완성</span>
+        </div>
+        <div class="card-desc">6인의 전문가 AI가 동일 종목을 서로 다른 시각으로 분석·토론하는 인터랙티브 보고서 생성 시스템</div>
+      </div>
+      <div class="card-body">
+        <div class="card-feature"><div class="dot" style="background:#2b6cb0"></div><span>Claude Opus 4.7 Adaptive Thinking</span></div>
+        <div class="card-feature"><div class="dot" style="background:#38a169"></div><span>yfinance 실시간 재무 데이터</span></div>
+        <div class="card-feature"><div class="dot" style="background:#6b46c1"></div><span>순차적 대화형 분석 (각 에이전트가 이전 발언 참고)</span></div>
+        <div class="card-feature"><div class="dot" style="background:#e53e3e"></div><span>자동 HTML 보고서 생성 및 브라우저 실행</span></div>
+      </div>
+      <div class="card-footer">
+        <span class="chip">Python</span><span class="chip">Anthropic SDK</span><span class="chip">yfinance</span><span class="chip">HTML/CSS</span>
+      </div>
+    </div>
+
+    <!-- Project 2 -->
+    <div class="project-card fade-in">
+      <div class="card-header">
+        <div class="card-icon">🤖</div>
+        <div class="card-title">자동매매 봇
+          <span class="card-tag" style="background:#fff5f5;color:#e53e3e">예정</span>
+        </div>
+        <div class="card-desc">KIS API 기반 갭다운 + RSI(14) 전략 자동매매. 매일 09:00 코스피 상위 30종목 스크리닝 후 조건 충족 시 자동 매수·매도</div>
+      </div>
+      <div class="card-body">
+        <div class="card-feature"><div class="dot" style="background:#e53e3e"></div><span>시가 갭다운 -2% 이상 후보 필터</span></div>
+        <div class="card-feature"><div class="dot" style="background:#ed8936"></div><span>09:10 30분봉 RSI(14) ≤ 30 매수</span></div>
+        <div class="card-feature"><div class="dot" style="background:#38a169"></div><span>+3% 익절 / -2% 손절</span></div>
+        <div class="card-feature"><div class="dot" style="background:#6b46c1"></div><span>Google Sheets 매매일지 + Slack 일일 손익</span></div>
+      </div>
+      <div class="card-footer">
+        <span class="chip">KIS API</span><span class="chip">gspread</span><span class="chip">slack-sdk</span><span class="chip">APScheduler</span>
+      </div>
+    </div>
+
+    <!-- Project 3 -->
+    <div class="project-card fade-in">
+      <div class="card-header">
+        <div class="card-icon">⚡</div>
+        <div class="card-title">TTN 매수 판단 AI
+          <span class="card-tag" style="background:#faf5ff;color:#6b46c1">예정</span>
+        </div>
+        <div class="card-desc">실시간 종목 데이터(호가, 피봇, 체결강도)를 받아 순간적인 매수가능/보류/매수불가 판단을 내리는 경량 AI 모듈</div>
+      </div>
+      <div class="card-body">
+        <div class="card-feature"><div class="dot" style="background:#6b46c1"></div><span>피봇포인트 기준 가격 위치 분석</span></div>
+        <div class="card-feature"><div class="dot" style="background:#319795"></div><span>체결강도·수급 기반 흐름 판단</span></div>
+        <div class="card-feature"><div class="dot" style="background:#2b6cb0"></div><span>시장 분석 결과(상승/하락/횡보/과열) 연동</span></div>
+        <div class="card-feature"><div class="dot" style="background:#d69e2e"></div><span>1~3개 테마 자동 분류</span></div>
+      </div>
+      <div class="card-footer">
+        <span class="chip">Claude API</span><span class="chip">REST</span><span class="chip">Real-time</span>
+      </div>
+    </div>
+
+  </div>
+</section>
+
+<hr class="divider">
+
+<!-- ════ ROUNDTABLE ════ -->
+<section class="section" id="roundtable">
+  <div class="section-title">🏛️ AI 투자 라운드테이블</div>
+  <div class="section-sub">6인의 AI 전문가가 서로 대화하며 종목을 심층 분석합니다</div>
+
+  <div class="agent-grid">
+
+    <div class="agent-card fade-in" style="border-color:#2b6cb0">
+      <div class="agent-emoji">📊</div>
+      <div>
+        <div class="agent-name" style="color:#1a365d">한국주식 전문가</div>
+        <div class="agent-role">Korean Stock Market Specialist</div>
+        <div class="agent-desc">20년+ 한국 시장 전문. 재벌 구조, 외국인 수급, 환율 효과 분석. 토론의 사회자 역할.</div>
+      </div>
+    </div>
+
+    <div class="agent-card fade-in" style="border-color:#38a169">
+      <div class="agent-emoji">📈</div>
+      <div>
+        <div class="agent-name" style="color:#276749">투자전문가</div>
+        <div class="agent-role">CFA Investment Analyst</div>
+        <div class="agent-desc">CFA 보유, 재무제표·DCF 모델링 전문. PER/PBR/EV/EBITDA 기반 밸류에이션 판단.</div>
+      </div>
+    </div>
+
+    <div class="agent-card fade-in" style="border-color:#6b46c1">
+      <div class="agent-emoji">🎓</div>
+      <div>
+        <div class="agent-name" style="color:#553c9a">박사급 경제학지식인</div>
+        <div class="agent-role">PhD Economist & Macro Analyst</div>
+        <div class="agent-desc">거시경제·산업구조 분석. 금리·환율·지정학 리스크, 포터의 5력 활용.</div>
+      </div>
+    </div>
+
+    <div class="agent-card fade-in" style="border-color:#e53e3e">
+      <div class="agent-emoji">🚀</div>
+      <div>
+        <div class="agent-name" style="color:#9b2335">고위험투자자</div>
+        <div class="agent-role">Aggressive Growth Investor</div>
+        <div class="agent-desc">연 30%+ 수익 추구. 모멘텀·촉매제·테마 집중. 목표가와 투자 기간 명시.</div>
+      </div>
+    </div>
+
+    <div class="agent-card fade-in" style="border-color:#319795">
+      <div class="agent-emoji">🛡️</div>
+      <div>
+        <div class="agent-name" style="color:#2c7a7b">저위험투자자</div>
+        <div class="agent-role">Conservative Value Investor</div>
+        <div class="agent-desc">안전 마진·배당 안정성 중시. 다운사이드 리스크와 과도한 낙관론에 균형 반론.</div>
+      </div>
+    </div>
+
+    <div class="agent-card fade-in" style="border-color:#b7791f">
+      <div class="agent-emoji">💰</div>
+      <div>
+        <div class="agent-name" style="color:#744210">고액투자자</div>
+        <div class="agent-role">High-Net-Worth Portfolio Manager</div>
+        <div class="agent-desc">100억+ 운용. 5인 토론 종합 후 최종 Buy/Hold/Sell 결론 및 포지션 사이징.</div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- Flow diagram -->
+  <div style="margin-top:36px">
+    <div style="font-size:.9rem;font-weight:600;margin-bottom:16px;color:var(--muted)">⬇ 토론 흐름</div>
+    <div class="flow">
+      <div class="flow-step"><div class="step-num">STEP 1</div><div class="step-title">📡 데이터 수집</div><div class="step-sub">yfinance</div></div>
+      <div class="flow-arrow">→</div>
+      <div class="flow-step"><div class="step-num">STEP 2</div><div class="step-title">📊 지표 계산</div><div class="step-sub">재무 분석</div></div>
+      <div class="flow-arrow">→</div>
+      <div class="flow-step"><div class="step-num">STEP 3</div><div class="step-title">🤖 에이전트 1</div><div class="step-sub">시장 전문가</div></div>
+      <div class="flow-arrow">→</div>
+      <div class="flow-step"><div class="step-num">STEP 4</div><div class="step-title">🤖 에이전트 2~5</div><div class="step-sub">순차 토론</div></div>
+      <div class="flow-arrow">→</div>
+      <div class="flow-step"><div class="step-num">STEP 5</div><div class="step-title">💰 최종 판단</div><div class="step-sub">고액투자자</div></div>
+      <div class="flow-arrow">→</div>
+      <div class="flow-step"><div class="step-num">OUTPUT</div><div class="step-title">📄 HTML 보고서</div><div class="step-sub">브라우저 실행</div></div>
+    </div>
+  </div>
+</section>
+
+<hr class="divider">
+
+<!-- ════ USAGE ════ -->
+<section class="section" id="usage">
+  <div class="section-title">📖 사용 방법</div>
+  <div class="section-sub">설치부터 보고서 생성까지 3단계</div>
+
+  <div class="grid-2">
+
+    <div>
+      <div style="font-size:.9rem;font-weight:600;margin-bottom:10px;color:var(--muted)">① 환경 설정</div>
+      <div class="code-wrap">
+        <div class="code-bar">
+          <div class="code-dot" style="background:#ff5f57"></div>
+          <div class="code-dot" style="background:#ffbd2e"></div>
+          <div class="code-dot" style="background:#28ca41"></div>
+          <span>Terminal</span>
+        </div>
+        <pre><span class="comment"># 패키지 설치</span>
+<span class="cmd">pip install -r requirements.txt</span>
+
+<span class="comment"># API 키 설정 (.env 파일)</span>
+<span class="cmd">echo</span> <span class="str">"ANTHROPIC_API_KEY=sk-ant-..."</span> > .env</pre>
+      </div>
+    </div>
+
+    <div>
+      <div style="font-size:.9rem;font-weight:600;margin-bottom:10px;color:var(--muted)">② 분석 실행</div>
+      <div class="code-wrap">
+        <div class="code-bar">
+          <div class="code-dot" style="background:#ff5f57"></div>
+          <div class="code-dot" style="background:#ffbd2e"></div>
+          <div class="code-dot" style="background:#28ca41"></div>
+          <span>Terminal</span>
+        </div>
+        <pre><span class="comment"># 삼성전자</span>
+<span class="cmd">python main.py</span> <span class="str">005930</span>
+
+<span class="comment"># SK하이닉스</span>
+<span class="cmd">python main.py</span> <span class="str">000660</span>
+
+<span class="comment"># NAVER</span>
+<span class="cmd">python main.py</span> <span class="str">035420</span>
+
+<span class="comment"># 출력 경로 지정</span>
+<span class="cmd">python main.py</span> <span class="str">005930</span> <span class="kw">-o</span> my_report.html</pre>
+      </div>
+    </div>
+
+  </div>
+</section>
+
+<hr class="divider">
+
+<!-- ════ FILE STRUCTURE ════ -->
+<section class="section">
+  <div class="section-title">📁 프로젝트 파일 구조</div>
+  <div class="section-sub">각 파일의 역할</div>
+
+  <div class="code-wrap" style="max-width:700px">
+    <div class="code-bar">
+      <div class="code-dot" style="background:#ff5f57"></div>
+      <div class="code-dot" style="background:#ffbd2e"></div>
+      <div class="code-dot" style="background:#28ca41"></div>
+      <span>StockPredict/</span>
+    </div>
+    <pre><span class="kw">main.py</span>                    <span class="comment"># CLI 진입점 — 전체 파이프라인 실행</span>
+requirements.txt           <span class="comment"># 의존 패키지</span>
+.env                       <span class="comment"># API 키 (gitignore 필수)</span>
+index.html                 <span class="comment"># 이 프로젝트 대시보드</span>
+
+<span class="kw">src/</span>
+  data/
+    <span class="str">fetcher.py</span>             <span class="comment"># KoreanStockFetcher — yfinance 데이터 수집</span>
+  analysis/
+    <span class="str">metrics.py</span>             <span class="comment"># compute_metrics — 재무 지표 계산</span>
+  report/
+    <span class="str">agents.py</span>              <span class="comment"># AGENTS 목록 — 6인 페르소나 정의</span>
+    <span class="str">conversation.py</span>        <span class="comment"># ConversationOrchestrator — 순차 API 호출</span>
+    <span class="str">html_report.py</span>         <span class="comment"># generate_html_report — HTML 생성</span>
+
+<span class="kw">reports/</span>                   <span class="comment"># 생성된 보고서 저장 폴더 (자동 생성)</span></pre>
+  </div>
+</section>
+
+<hr class="divider">
+
+<!-- ════ UPCOMING ════ -->
+<section class="section">
+  <div class="section-title">🚀 예정 기능</div>
+  <div class="section-sub">다음으로 구현될 프로젝트들</div>
+
+  <div class="grid-2">
+
+    <div class="project-card">
+      <div class="card-header">
+        <div class="card-icon">📈</div>
+        <div class="card-title">KIS API 자동매매 봇
+          <span class="card-tag" style="background:#fff5f5;color:#e53e3e">개발 예정</span>
+        </div>
+        <div class="card-desc">한국투자증권 KIS Developers API를 활용한 갭다운 + RSI(14) 전략 자동매매 시스템</div>
+      </div>
+      <div class="card-body">
+        <div class="card-feature"><div class="dot" style="background:#e53e3e"></div><span>매일 09:00 코스피 상위 30종목 스크리닝</span></div>
+        <div class="card-feature"><div class="dot" style="background:#ed8936"></div><span>전일 대비 -2% 이상 갭다운 종목 필터</span></div>
+        <div class="card-feature"><div class="dot" style="background:#38a169"></div><span>09:10 30분봉 RSI ≤ 30 매수 → +3%/-2% 자동 청산</span></div>
+        <div class="card-feature"><div class="dot" style="background:#6b46c1"></div><span>Google Sheets 매매일지 + Slack 일일 리포트</span></div>
+      </div>
+      <div class="card-footer">
+        <span class="chip">KIS API</span><span class="chip">APScheduler</span><span class="chip">gspread</span><span class="chip">slack-sdk</span>
+      </div>
+    </div>
+
+    <div class="project-card">
+      <div class="card-header">
+        <div class="card-icon">⚡</div>
+        <div class="card-title">TTN 매수 판단 AI 모듈
+          <span class="card-tag" style="background:#faf5ff;color:#6b46c1">개발 예정</span>
+        </div>
+        <div class="card-desc">TTN 자동매매 시스템 내장 실시간 AI 판단 모듈. 피봇포인트·수급·체결강도 기반 즉시 판단</div>
+      </div>
+      <div class="card-body">
+        <div class="card-feature"><div class="dot" style="background:#6b46c1"></div><span>입력: 현재가, 피봇, 수급, 시장 분석 결과</span></div>
+        <div class="card-feature"><div class="dot" style="background:#319795"></div><span>출력: 매수가능 / 보류 / 매수불가</span></div>
+        <div class="card-feature"><div class="dot" style="background:#2b6cb0"></div><span>1~3개 종목 테마 자동 분류</span></div>
+        <div class="card-feature"><div class="dot" style="background:#d69e2e"></div><span>REST API 형태로 TTN 시스템과 연동</span></div>
+      </div>
+      <div class="card-footer">
+        <span class="chip">Claude API</span><span class="chip">FastAPI</span><span class="chip">Real-time</span>
+      </div>
+    </div>
+
+  </div>
+</section>
+
+<footer>
+  <p><strong>StockPredict</strong> — AI 기반 한국 주식 투자 분석 플랫폼</p>
+  <p style="margin-top:6px">Powered by Claude Opus 4.7 (Anthropic) · Python · yfinance · 본 플랫폼은 투자 권유가 아니며 참고용입니다</p>
+</footer>
+
+</body>
+</html>
