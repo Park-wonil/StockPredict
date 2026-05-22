@@ -7,3 +7,5 @@ gspread>=6.0.0
 google-auth>=2.29.0
 slack-sdk>=3.27.0
 pytz>=2024.1
+websockets>=15.0.1
+anthropic>=0.30.0

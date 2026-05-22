@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StockPredict Trading OS</title>
+<style>
+:root {
+  --bg:#080b10; --panel:#111820; --panel2:#151f2a; --line:#263241;
+  --text:#dbe7f3; --muted:#8190a4; --good:#14b8a6; --bad:#ef4444;
+  --warn:#f59e0b; --blue:#38bdf8;
+}
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font-family:Inter, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; }
+.top { height:64px; display:flex; align-items:center; justify-content:space-between; padding:0 22px; background:#070a0f; border-bottom:1px solid var(--line); }
+.brand { font-size:18px; font-weight:800; letter-spacing:.2px; }
+.sub { color:var(--muted); font-size:12px; margin-top:3px; }
+.mode-strip { display:grid; grid-template-columns:1fr 1fr; gap:12px; padding:14px 22px; background:#0b1017; border-bottom:1px solid var(--line); }
+.mode { border:1px solid var(--line); background:var(--panel); padding:14px; min-height:118px; position:relative; }
+.mode.active { border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent); }
+.mode h2 { margin:0; font-size:20px; color:var(--accent); }
+.badge { display:inline-flex; align-items:center; gap:7px; padding:4px 8px; border:1px solid var(--line); color:var(--muted); font-size:11px; margin-top:10px; }
+.dot { width:7px; height:7px; background:var(--muted); display:inline-block; }
+.dot.on { background:var(--good); } .dot.off { background:var(--bad); }
+.grid { display:grid; grid-template-columns:310px 1fr 340px; gap:14px; padding:14px 22px 24px; }
+.panel { background:var(--panel); border:1px solid var(--line); min-height:120px; }
+.panel h3 { margin:0; padding:12px 14px; font-size:13px; color:#eef6ff; border-bottom:1px solid var(--line); background:var(--panel2); }
+.content { padding:14px; }
+.metric { display:flex; justify-content:space-between; gap:10px; padding:9px 0; border-bottom:1px solid rgba(255,255,255,.06); font-size:13px; }
+.metric:last-child { border-bottom:0; }
+.label { color:var(--muted); }
+.value { font-weight:700; text-align:right; }
+.status { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; }
+.tile { background:#0b1118; border:1px solid var(--line); padding:12px; min-height:82px; }
+.tile .big { font-size:22px; font-weight:800; margin-top:8px; }
+.gauge { height:10px; background:#070a0f; border:1px solid var(--line); margin-top:9px; }
+.fill { height:100%; background:linear-gradient(90deg,var(--good),var(--warn),var(--bad)); width:0%; }
+.event { border-bottom:1px solid rgba(255,255,255,.06); padding:10px 0; font-size:12px; }
+.event:last-child { border-bottom:0; }
+.event-type { color:var(--blue); font-weight:700; }
+.sev-ERROR,.sev-CRITICAL { color:var(--bad); } .sev-WARN { color:var(--warn); }
+.terminal { background:#05070a; border:1px solid var(--line); padding:12px; min-height:250px; font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:12px; color:#b9c6d3; overflow:auto; }
+.heatmap { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+.sector { border:1px solid var(--line); background:#0b1118; padding:12px; min-height:72px; }
+.sector strong { display:block; font-size:13px; }
+.sector span { color:var(--muted); font-size:11px; }
+.ai-card { border:1px solid var(--line); background:#0b1118; padding:11px; margin-bottom:8px; }
+.ai-card strong { display:block; font-size:13px; }
+.ai-card p { margin:6px 0 0; color:var(--muted); font-size:12px; line-height:1.45; }
+.committee { display:grid; grid-template-columns:repeat(2,1fr); gap:10px; }
+.role { border:1px solid var(--line); background:#0b1118; padding:12px; min-height:142px; }
+.role strong { display:block; font-size:13px; color:#eef6ff; }
+.role .meta { color:var(--blue); font-size:11px; margin:5px 0 8px; }
+.role ul { margin:8px 0 0 17px; padding:0; color:var(--muted); font-size:11px; line-height:1.45; }
+.control { border-left:3px solid var(--warn); padding:9px 0 9px 10px; border-bottom:1px solid rgba(255,255,255,.06); }
+.control:last-child { border-bottom:0; }
+.control strong { font-size:12px; color:#eef6ff; }
+.control p { margin:5px 0 0; color:var(--muted); font-size:11px; line-height:1.4; }
+@media (max-width:1100px) { .grid { grid-template-columns:1fr; } .status { grid-template-columns:1fr 1fr; } }
+@media (max-width:720px) { .mode-strip { grid-template-columns:1fr; } .status,.heatmap,.committee { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<div class="top">
+  <div>
+    <div class="brand">StockPredict Trading Operating System</div>
+    <div class="sub">Risk-first Korean equity execution dashboard · generated 2026-05-21T23:00:35</div>
+  </div>
+  <div class="sub">AI는 미래를 단정하지 않으며, 리스크 엔진이 최종 게이트입니다.</div>
+</div>
+<div id="app"></div>
+<script>
+let STATE = {"generated_at": "2026-05-21T23:00:35", "active_mode": "paper", "modes": [{"key": "paper", "label": "모의투자", "description": "실제 주문 전 검증용 환경", "theme": "#0f766e", "accent": "#14b8a6", "configured": true, "active": true, "trading_enabled": true, "account_masked": "12****78-01", "guard_text": "모의 주문 가능", "status_text": "ACTIVE"}, {"key": "real", "label": "실전투자", "description": "실계좌 주문 환경, 별도 안전장치 필요", "theme": "#991b1b", "accent": "#ef4444", "configured": false, "active": false, "trading_enabled": false, "account_masked": "미설정", "guard_text": "실전 API 미설정 - 비활성", "status_text": "DISABLED"}], "strategy": {"name": "Gapdown RSI", "gap_down_threshold": -2.0, "rsi_period": 14, "rsi_buy_threshold": 30.0, "take_profit_pct": 3.0, "stop_loss_pct": -2.0, "max_positions": 5, "order_amount": 1000000}, "ai_cost_policy": {"universe_name": "KOSPI_TOP30", "universe_size": 30, "max_analyses_per_day": 5, "reanalyze_cooldown_min": 240, "require_strategy_candidate": true, "latest_strategy_signal": {"id": 4, "created_at": "2026-05-21T22:52:55", "event_type": "strategy_signal", "source": "smoke", "severity": "INFO", "payload": {"strategy": "gapdown", "candidate_count": 1, "candidates": [{"ticker": "000660", "name": "SK하이닉스", "gap_pct": -2.5}]}}}, "risk": {"daily_loss_limit": "2.0", "consecutive_loss_limit": "3", "single_position_limit": "5.0", "sector_limit": "20.0", "emergency_file": ".EMERGENCY_STOP", "emergency_active": false}, "events": [{"id": 6, "created_at": "2026-05-21T22:54:55", "event_type": "kis_check", "source": "main.run_kis_check", "severity": "ERROR", "payload": {"stage": "token", "ok": false, "mode": "모의투자", "error": "403 Client Error: Forbidden for url: https://openapivts.koreainvestment.com:29443/oauth2/tokenP"}}, {"id": 5, "created_at": "2026-05-21T22:52:55", "event_type": "ai_committee_decision", "source": "LocalInvestmentCommittee.analyze", "severity": "INFO", "payload": {"ticker": "000660", "generated_at": "2026-05-21T22:52:55", "final_signal": "NO_SIGNAL", "confidence": 60.0, "composite_risk_score": 7.1, "disagreement_level": "LOW", "max_position_pct": 0.0, "weighted_score": 0.0, "signals": [{"role_id": "kr_equity_research", "title": "한국주식 리서치 애널리스트", "signal": "NO_SIGNAL", "confidence": 60.0, "risk_score": 6.8, "max_position_pct": 0.0, "thesis": ["실시간/재무 데이터 품질 확인 후 판단 가능", "확인되지 않은 펀더멘털 추정은 금지"], "opposing_scenarios": ["핵심 재무 데이터가 결측이거나 출처가 불명확할 때", "투자 논거가 단일 이벤트나 확인되지 않은 뉴스에 의존할 때"], "uncertainty_factors": ["KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음", "실시간 체결/호가 데이터가 아직 수신되지 않음"], "narrative": "한국주식 리서치 애널리스트 관점에서 000660는 현재 NO_SIGNAL입니다. 이 판단은 미래 예측이 아니라 현재 시스템 증거에 대한 운용 판단입니다. 핵심 근거는 실시간/재무 데이터 품질 확인 후 판단 가능, 확인되지 않은 펀더멘털 추정은 금지입니다. 반대 가능성은 핵심 재무 데이터가 결측이거나 출처가 불명확할 때, 투자 논거가 단일 이벤트나 확인되지 않은 뉴스에 의존할 때이며, 불확실성은 KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음, 실시간 체결/호가 데이터가 아직 수신되지 않음입니다."}, {"role_id": "quant_trader", "title": "퀀트 트레이더", "signal": "NO_SIGNAL", "confidence": 62.0, "risk_score": 7.0, "max_position_pct": 0.0, "thesis": ["워크포워드/OOS 검증 결과가 아직 연결되지 않음", "거래비용 반영 기대값이 확인되지 않음"], "opposing_scenarios": ["백테스트/워크포워드 검증이 없을 때", "거래량 대비 주문 크기가 과도할 때"], "uncertainty_factors": ["KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음", "실시간 체결/호가 데이터가 아직 수신되지 않음"], "narrative": "퀀트 트레이더 관점에서 000660는 현재 NO_SIGNAL입니다. 이 판단은 미래 예측이 아니라 현재 시스템 증거에 대한 운용 판단입니다. 핵심 근거는 워크포워드/OOS 검증 결과가 아직 연결되지 않음, 거래비용 반영 기대값이 확인되지 않음입니다. 반대 가능성은 백테스트/워크포워드 검증이 없을 때, 거래량 대비 주문 크기가 과도할 때이며, 불확실성은 KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음, 실시간 체결/호가 데이터가 아직 수신되지 않음입니다."}, {"role_id": "ai_modeling_phd", "title": "AI 모델링 전문가", "signal": "NO_SIGNAL", "confidence": 68.0, "risk_score": 7.2, "max_position_pct": 0.0, "thesis": ["유료 LLM 호출 없이 로컬 deterministic 검증 모드", "제공되지 않은 뉴스/재무 수치를 생성하지 않음"], "opposing_scenarios": ["근거 문장과 입력 데이터가 연결되지 않을 때", "confidence가 높지만 데이터 품질이 낮을 때"], "uncertainty_factors": ["KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음", "실시간 체결/호가 데이터가 아직 수신되지 않음"], "narrative": "AI 모델링 전문가 관점에서 000660는 현재 NO_SIGNAL입니다. 이 판단은 미래 예측이 아니라 현재 시스템 증거에 대한 운용 판단입니다. 핵심 근거는 유료 LLM 호출 없이 로컬 deterministic 검증 모드, 제공되지 않은 뉴스/재무 수치를 생성하지 않음입니다. 반대 가능성은 근거 문장과 입력 데이터가 연결되지 않을 때, confidence가 높지만 데이터 품질이 낮을 때이며, 불확실성은 KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음, 실시간 체결/호가 데이터가 아직 수신되지 않음입니다."}, {"role_id": "risk_cio", "title": "리스크 총괄 CIO", "signal": "NO_SIGNAL", "confidence": 65.0, "risk_score": 7.5, "max_position_pct": 0.0, "thesis": ["KIS 인증이 통과하지 않아 운용 전제 미충족", "실패 시 주문/체결 상태를 확인할 수 없음"], "opposing_scenarios": ["일일 손실 한도 또는 연속 손실 한도에 접근했을 때", "VI/거래정지/시장 붕괴 신호가 있을 때"], "uncertainty_factors": ["KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음", "실시간 체결/호가 데이터가 아직 수신되지 않음"], "narrative": "리스크 총괄 CIO 관점에서 000660는 현재 NO_SIGNAL입니다. 이 판단은 미래 예측이 아니라 현재 시스템 증거에 대한 운용 판단입니다. 핵심 근거는 KIS 인증이 통과하지 않아 운용 전제 미충족, 실패 시 주문/체결 상태를 확인할 수 없음입니다. 반대 가능성은 일일 손실 한도 또는 연속 손실 한도에 접근했을 때, VI/거래정지/시장 붕괴 신호가 있을 때이며, 불확실성은 KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음, 실시간 체결/호가 데이터가 아직 수신되지 않음입니다."}, {"role_id": "execution_trader", "title": "Execution Trader", "signal": "NO_SIGNAL", "confidence": 70.0, "risk_score": 7.0, "max_position_pct": 0.0, "thesis": ["토큰/계좌 점검 실패 상태에서는 주문 라우팅 불가", "체결 추적 전제 미충족"], "opposing_scenarios": ["주문 상태 추적이 불가능할 때", "API rate limit 또는 네트워크 장애가 지속될 때"], "uncertainty_factors": ["KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음", "실시간 체결/호가 데이터가 아직 수신되지 않음"], "narrative": "Execution Trader 관점에서 000660는 현재 NO_SIGNAL입니다. 이 판단은 미래 예측이 아니라 현재 시스템 증거에 대한 운용 판단입니다. 핵심 근거는 토큰/계좌 점검 실패 상태에서는 주문 라우팅 불가, 체결 추적 전제 미충족입니다. 반대 가능성은 주문 상태 추적이 불가능할 때, API rate limit 또는 네트워크 장애가 지속될 때이며, 불확실성은 KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음, 실시간 체결/호가 데이터가 아직 수신되지 않음입니다."}], "key_risks": ["핵심 재무 데이터가 결측이거나 출처가 불명확할 때", "백테스트/워크포워드 검증이 없을 때", "근거 문장과 입력 데이터가 연결되지 않을 때", "일일 손실 한도 또는 연속 손실 한도에 접근했을 때", "주문 상태 추적이 불가능할 때"]}}, {"id": 4, "created_at": "2026-05-21T22:52:55", "event_type": "strategy_signal", "source": "smoke", "severity": "INFO", "payload": {"strategy": "gapdown", "candidate_count": 1, "candidates": [{"ticker": "000660", "name": "SK하이닉스", "gap_pct": -2.5}]}}, {"id": 3, "created_at": "2026-05-21T22:50:55", "event_type": "ai_committee_decision", "source": "LocalInvestmentCommittee.cost_gate", "severity": "WARN", "payload": {"ticker": "005930", "generated_at": "2026-05-21T22:50:55", "final_signal": "NO_SIGNAL", "confidence": 90.0, "composite_risk_score": 6.0, "disagreement_level": "NONE", "max_position_pct": 0.0, "weighted_score": 0.0, "signals": [{"role_id": "ai_cost_guard", "title": "AI 비용 가드", "signal": "NO_SIGNAL", "confidence": 90.0, "risk_score": 6.0, "max_position_pct": 0.0, "thesis": ["AI 비용 통제 정책에 따라 분석을 차단"], "opposing_scenarios": ["수동 승인 없이 universe/후보 밖 종목을 분석할 경우 비용 급증"], "uncertainty_factors": ["005930는 최근 분석 후 240분이 지나지 않았습니다. 캐시된 판단을 우선 사용하세요."], "narrative": "AI 비용 가드가 005930 분석을 차단했습니다. 사유: 005930는 최근 분석 후 240분이 지나지 않았습니다. 캐시된 판단을 우선 사용하세요."}], "key_risks": ["AI 비용 초과"]}}, {"id": 2, "created_at": "2026-05-21T22:44:02", "event_type": "ai_committee_decision", "source": "LocalInvestmentCommittee.analyze", "severity": "INFO", "payload": {"ticker": "005930", "generated_at": "2026-05-21T22:44:02", "final_signal": "NO_SIGNAL", "confidence": 60.0, "composite_risk_score": 7.1, "disagreement_level": "LOW", "max_position_pct": 0.0, "weighted_score": 0.0, "signals": [{"role_id": "kr_equity_research", "title": "한국주식 리서치 애널리스트", "signal": "NO_SIGNAL", "confidence": 60.0, "risk_score": 6.8, "max_position_pct": 0.0, "thesis": ["실시간/재무 데이터 품질 확인 후 판단 가능", "확인되지 않은 펀더멘털 추정은 금지"], "opposing_scenarios": ["핵심 재무 데이터가 결측이거나 출처가 불명확할 때", "투자 논거가 단일 이벤트나 확인되지 않은 뉴스에 의존할 때"], "uncertainty_factors": ["KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음", "실시간 체결/호가 데이터가 아직 수신되지 않음"], "narrative": "한국주식 리서치 애널리스트 관점에서 005930는 현재 NO_SIGNAL입니다. 이 판단은 미래 예측이 아니라 현재 시스템 증거에 대한 운용 판단입니다. 핵심 근거는 실시간/재무 데이터 품질 확인 후 판단 가능, 확인되지 않은 펀더멘털 추정은 금지입니다. 반대 가능성은 핵심 재무 데이터가 결측이거나 출처가 불명확할 때, 투자 논거가 단일 이벤트나 확인되지 않은 뉴스에 의존할 때이며, 불확실성은 KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음, 실시간 체결/호가 데이터가 아직 수신되지 않음입니다."}, {"role_id": "quant_trader", "title": "퀀트 트레이더", "signal": "NO_SIGNAL", "confidence": 62.0, "risk_score": 7.0, "max_position_pct": 0.0, "thesis": ["워크포워드/OOS 검증 결과가 아직 연결되지 않음", "거래비용 반영 기대값이 확인되지 않음"], "opposing_scenarios": ["백테스트/워크포워드 검증이 없을 때", "거래량 대비 주문 크기가 과도할 때"], "uncertainty_factors": ["KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음", "실시간 체결/호가 데이터가 아직 수신되지 않음"], "narrative": "퀀트 트레이더 관점에서 005930는 현재 NO_SIGNAL입니다. 이 판단은 미래 예측이 아니라 현재 시스템 증거에 대한 운용 판단입니다. 핵심 근거는 워크포워드/OOS 검증 결과가 아직 연결되지 않음, 거래비용 반영 기대값이 확인되지 않음입니다. 반대 가능성은 백테스트/워크포워드 검증이 없을 때, 거래량 대비 주문 크기가 과도할 때이며, 불확실성은 KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음, 실시간 체결/호가 데이터가 아직 수신되지 않음입니다."}, {"role_id": "ai_modeling_phd", "title": "AI 모델링 전문가", "signal": "NO_SIGNAL", "confidence": 68.0, "risk_score": 7.2, "max_position_pct": 0.0, "thesis": ["유료 LLM 호출 없이 로컬 deterministic 검증 모드", "제공되지 않은 뉴스/재무 수치를 생성하지 않음"], "opposing_scenarios": ["근거 문장과 입력 데이터가 연결되지 않을 때", "confidence가 높지만 데이터 품질이 낮을 때"], "uncertainty_factors": ["KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음", "실시간 체결/호가 데이터가 아직 수신되지 않음"], "narrative": "AI 모델링 전문가 관점에서 005930는 현재 NO_SIGNAL입니다. 이 판단은 미래 예측이 아니라 현재 시스템 증거에 대한 운용 판단입니다. 핵심 근거는 유료 LLM 호출 없이 로컬 deterministic 검증 모드, 제공되지 않은 뉴스/재무 수치를 생성하지 않음입니다. 반대 가능성은 근거 문장과 입력 데이터가 연결되지 않을 때, confidence가 높지만 데이터 품질이 낮을 때이며, 불확실성은 KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음, 실시간 체결/호가 데이터가 아직 수신되지 않음입니다."}, {"role_id": "risk_cio", "title": "리스크 총괄 CIO", "signal": "NO_SIGNAL", "confidence": 65.0, "risk_score": 7.5, "max_position_pct": 0.0, "thesis": ["KIS 인증이 통과하지 않아 운용 전제 미충족", "실패 시 주문/체결 상태를 확인할 수 없음"], "opposing_scenarios": ["일일 손실 한도 또는 연속 손실 한도에 접근했을 때", "VI/거래정지/시장 붕괴 신호가 있을 때"], "uncertainty_factors": ["KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음", "실시간 체결/호가 데이터가 아직 수신되지 않음"], "narrative": "리스크 총괄 CIO 관점에서 005930는 현재 NO_SIGNAL입니다. 이 판단은 미래 예측이 아니라 현재 시스템 증거에 대한 운용 판단입니다. 핵심 근거는 KIS 인증이 통과하지 않아 운용 전제 미충족, 실패 시 주문/체결 상태를 확인할 수 없음입니다. 반대 가능성은 일일 손실 한도 또는 연속 손실 한도에 접근했을 때, VI/거래정지/시장 붕괴 신호가 있을 때이며, 불확실성은 KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음, 실시간 체결/호가 데이터가 아직 수신되지 않음입니다."}, {"role_id": "execution_trader", "title": "Execution Trader", "signal": "NO_SIGNAL", "confidence": 70.0, "risk_score": 7.0, "max_position_pct": 0.0, "thesis": ["토큰/계좌 점검 실패 상태에서는 주문 라우팅 불가", "체결 추적 전제 미충족"], "opposing_scenarios": ["주문 상태 추적이 불가능할 때", "API rate limit 또는 네트워크 장애가 지속될 때"], "uncertainty_factors": ["KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음", "실시간 체결/호가 데이터가 아직 수신되지 않음"], "narrative": "Execution Trader 관점에서 005930는 현재 NO_SIGNAL입니다. 이 판단은 미래 예측이 아니라 현재 시스템 증거에 대한 운용 판단입니다. 핵심 근거는 토큰/계좌 점검 실패 상태에서는 주문 라우팅 불가, 체결 추적 전제 미충족입니다. 반대 가능성은 주문 상태 추적이 불가능할 때, API rate limit 또는 네트워크 장애가 지속될 때이며, 불확실성은 KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음, 실시간 체결/호가 데이터가 아직 수신되지 않음입니다."}], "key_risks": ["핵심 재무 데이터가 결측이거나 출처가 불명확할 때", "백테스트/워크포워드 검증이 없을 때", "근거 문장과 입력 데이터가 연결되지 않을 때", "일일 손실 한도 또는 연속 손실 한도에 접근했을 때", "주문 상태 추적이 불가능할 때"]}}, {"id": 1, "created_at": "2026-05-21T22:38:08", "event_type": "kis_check", "source": "main.run_kis_check", "severity": "ERROR", "payload": {"stage": "token", "ok": false, "mode": "모의투자", "error": "403 Client Error: Forbidden for url: https://openapivts.koreainvestment.com:29443/oauth2/tokenP"}}], "event_counts": {"ai_committee_decision": 3, "kis_check": 2, "strategy_signal": 1}, "realtime": {"trade_count": 0, "orderbook_count": 0, "latest_trade": null, "latest_orderbook": null, "websocket_status": null}, "kis_diagnostics": {"paper_only_ready": true, "real_credentials_required": false, "latest_check": {"id": 6, "created_at": "2026-05-21T22:54:55", "event_type": "kis_check", "source": "main.run_kis_check", "severity": "ERROR", "payload": {"stage": "token", "ok": false, "mode": "모의투자", "error": "403 Client Error: Forbidden for url: https://openapivts.koreainvestment.com:29443/oauth2/tokenP"}}, "last_error_hint": "KIS가 요청을 거부했습니다. 모의투자 앱키/시크릿, 계좌번호, Open API 승인 상태를 확인하세요."}, "panels": {"market": "실시간 수신 대기", "orders": "주문 없음", "risk": "정상", "ai": "위원회 분석 완료"}, "ai_decision": {"id": 5, "created_at": "2026-05-21T22:52:55", "event_type": "ai_committee_decision", "source": "LocalInvestmentCommittee.analyze", "severity": "INFO", "payload": {"ticker": "000660", "generated_at": "2026-05-21T22:52:55", "final_signal": "NO_SIGNAL", "confidence": 60.0, "composite_risk_score": 7.1, "disagreement_level": "LOW", "max_position_pct": 0.0, "weighted_score": 0.0, "signals": [{"role_id": "kr_equity_research", "title": "한국주식 리서치 애널리스트", "signal": "NO_SIGNAL", "confidence": 60.0, "risk_score": 6.8, "max_position_pct": 0.0, "thesis": ["실시간/재무 데이터 품질 확인 후 판단 가능", "확인되지 않은 펀더멘털 추정은 금지"], "opposing_scenarios": ["핵심 재무 데이터가 결측이거나 출처가 불명확할 때", "투자 논거가 단일 이벤트나 확인되지 않은 뉴스에 의존할 때"], "uncertainty_factors": ["KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음", "실시간 체결/호가 데이터가 아직 수신되지 않음"], "narrative": "한국주식 리서치 애널리스트 관점에서 000660는 현재 NO_SIGNAL입니다. 이 판단은 미래 예측이 아니라 현재 시스템 증거에 대한 운용 판단입니다. 핵심 근거는 실시간/재무 데이터 품질 확인 후 판단 가능, 확인되지 않은 펀더멘털 추정은 금지입니다. 반대 가능성은 핵심 재무 데이터가 결측이거나 출처가 불명확할 때, 투자 논거가 단일 이벤트나 확인되지 않은 뉴스에 의존할 때이며, 불확실성은 KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음, 실시간 체결/호가 데이터가 아직 수신되지 않음입니다."}, {"role_id": "quant_trader", "title": "퀀트 트레이더", "signal": "NO_SIGNAL", "confidence": 62.0, "risk_score": 7.0, "max_position_pct": 0.0, "thesis": ["워크포워드/OOS 검증 결과가 아직 연결되지 않음", "거래비용 반영 기대값이 확인되지 않음"], "opposing_scenarios": ["백테스트/워크포워드 검증이 없을 때", "거래량 대비 주문 크기가 과도할 때"], "uncertainty_factors": ["KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음", "실시간 체결/호가 데이터가 아직 수신되지 않음"], "narrative": "퀀트 트레이더 관점에서 000660는 현재 NO_SIGNAL입니다. 이 판단은 미래 예측이 아니라 현재 시스템 증거에 대한 운용 판단입니다. 핵심 근거는 워크포워드/OOS 검증 결과가 아직 연결되지 않음, 거래비용 반영 기대값이 확인되지 않음입니다. 반대 가능성은 백테스트/워크포워드 검증이 없을 때, 거래량 대비 주문 크기가 과도할 때이며, 불확실성은 KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음, 실시간 체결/호가 데이터가 아직 수신되지 않음입니다."}, {"role_id": "ai_modeling_phd", "title": "AI 모델링 전문가", "signal": "NO_SIGNAL", "confidence": 68.0, "risk_score": 7.2, "max_position_pct": 0.0, "thesis": ["유료 LLM 호출 없이 로컬 deterministic 검증 모드", "제공되지 않은 뉴스/재무 수치를 생성하지 않음"], "opposing_scenarios": ["근거 문장과 입력 데이터가 연결되지 않을 때", "confidence가 높지만 데이터 품질이 낮을 때"], "uncertainty_factors": ["KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음", "실시간 체결/호가 데이터가 아직 수신되지 않음"], "narrative": "AI 모델링 전문가 관점에서 000660는 현재 NO_SIGNAL입니다. 이 판단은 미래 예측이 아니라 현재 시스템 증거에 대한 운용 판단입니다. 핵심 근거는 유료 LLM 호출 없이 로컬 deterministic 검증 모드, 제공되지 않은 뉴스/재무 수치를 생성하지 않음입니다. 반대 가능성은 근거 문장과 입력 데이터가 연결되지 않을 때, confidence가 높지만 데이터 품질이 낮을 때이며, 불확실성은 KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음, 실시간 체결/호가 데이터가 아직 수신되지 않음입니다."}, {"role_id": "risk_cio", "title": "리스크 총괄 CIO", "signal": "NO_SIGNAL", "confidence": 65.0, "risk_score": 7.5, "max_position_pct": 0.0, "thesis": ["KIS 인증이 통과하지 않아 운용 전제 미충족", "실패 시 주문/체결 상태를 확인할 수 없음"], "opposing_scenarios": ["일일 손실 한도 또는 연속 손실 한도에 접근했을 때", "VI/거래정지/시장 붕괴 신호가 있을 때"], "uncertainty_factors": ["KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음", "실시간 체결/호가 데이터가 아직 수신되지 않음"], "narrative": "리스크 총괄 CIO 관점에서 000660는 현재 NO_SIGNAL입니다. 이 판단은 미래 예측이 아니라 현재 시스템 증거에 대한 운용 판단입니다. 핵심 근거는 KIS 인증이 통과하지 않아 운용 전제 미충족, 실패 시 주문/체결 상태를 확인할 수 없음입니다. 반대 가능성은 일일 손실 한도 또는 연속 손실 한도에 접근했을 때, VI/거래정지/시장 붕괴 신호가 있을 때이며, 불확실성은 KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음, 실시간 체결/호가 데이터가 아직 수신되지 않음입니다."}, {"role_id": "execution_trader", "title": "Execution Trader", "signal": "NO_SIGNAL", "confidence": 70.0, "risk_score": 7.0, "max_position_pct": 0.0, "thesis": ["토큰/계좌 점검 실패 상태에서는 주문 라우팅 불가", "체결 추적 전제 미충족"], "opposing_scenarios": ["주문 상태 추적이 불가능할 때", "API rate limit 또는 네트워크 장애가 지속될 때"], "uncertainty_factors": ["KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음", "실시간 체결/호가 데이터가 아직 수신되지 않음"], "narrative": "Execution Trader 관점에서 000660는 현재 NO_SIGNAL입니다. 이 판단은 미래 예측이 아니라 현재 시스템 증거에 대한 운용 판단입니다. 핵심 근거는 토큰/계좌 점검 실패 상태에서는 주문 라우팅 불가, 체결 추적 전제 미충족입니다. 반대 가능성은 주문 상태 추적이 불가능할 때, API rate limit 또는 네트워크 장애가 지속될 때이며, 불확실성은 KIS 연결 점검이 통과하지 않아 계좌/시세 신뢰도가 낮음, 실시간 체결/호가 데이터가 아직 수신되지 않음입니다."}], "key_risks": ["핵심 재무 데이터가 결측이거나 출처가 불명확할 때", "백테스트/워크포워드 검증이 없을 때", "근거 문장과 입력 데이터가 연결되지 않을 때", "일일 손실 한도 또는 연속 손실 한도에 접근했을 때", "주문 상태 추적이 불가능할 때"]}}, "ai_governance": {"committee_roles": [{"role_id": "kr_equity_research", "title": "한국주식 리서치 애널리스트", "mandate": "실적, 밸류에이션, 산업 경쟁력, 한국시장 특수성을 검증한다.", "horizon": "3-12개월", "risk_posture": "중립", "primary_questions": ["실적 방향성이 가격에 충분히 반영됐는가", "밸류에이션이 업종 내 상대적으로 방어 가능한가", "공시/재무 데이터 품질이 판단 가능한 수준인가"], "blocks_trade_when": ["핵심 재무 데이터가 결측이거나 출처가 불명확할 때", "투자 논거가 단일 이벤트나 확인되지 않은 뉴스에 의존할 때"], "required_evidence": ["최근 가격/거래량", "밸류에이션", "재무 품질", "산업/섹터 맥락"]}, {"role_id": "quant_trader", "title": "퀀트 트레이더", "mandate": "신호의 통계적 안정성, 체결 가능성, 슬리피지, 레짐별 성과를 검증한다.", "horizon": "분-수주", "risk_posture": "엄격", "primary_questions": ["이 신호는 표본 밖에서도 작동했는가", "거래비용과 슬리피지를 반영해도 기대값이 남는가", "현재 레짐에서 같은 전략의 손실 꼬리가 커지지 않았는가"], "blocks_trade_when": ["백테스트/워크포워드 검증이 없을 때", "거래량 대비 주문 크기가 과도할 때", "최근 변동성 급증으로 모델 가정이 깨졌을 때"], "required_evidence": ["OOS 성과", "MDD", "Profit Factor", "Exposure Time", "유동성 지표"]}, {"role_id": "ai_modeling_phd", "title": "AI 모델링 전문가", "mandate": "모델 환각, 데이터 누수, 과최적화, 설명 가능성, 재현성을 검증한다.", "horizon": "모델 수명 전체", "risk_posture": "매우 엄격", "primary_questions": ["AI가 제공되지 않은 데이터를 추론하거나 생성하지 않았는가", "신호 산출 과정이 재현 가능한 로그로 남는가", "모델 신뢰도와 불확실성이 수치로 분리되어 있는가"], "blocks_trade_when": ["근거 문장과 입력 데이터가 연결되지 않을 때", "confidence가 높지만 데이터 품질이 낮을 때", "프롬프트/모델 변경 후 회귀 검증이 없을 때"], "required_evidence": ["입력 데이터 스냅샷", "프롬프트 버전", "모델 버전", "파싱 결과", "불확실성 요인"]}, {"role_id": "risk_cio", "title": "리스크 총괄 CIO", "mandate": "손실 제한, 익스포저, emergency stop, 포트폴리오 생존성을 최종 승인한다.", "horizon": "일중-연간", "risk_posture": "최우선 차단권", "primary_questions": ["이 거래가 계좌 생존성을 훼손할 수 있는가", "이미 같은 팩터/섹터에 과노출되어 있지 않은가", "최악의 체결과 갭 리스크를 감당 가능한가"], "blocks_trade_when": ["일일 손실 한도 또는 연속 손실 한도에 접근했을 때", "VI/거래정지/시장 붕괴 신호가 있을 때", "단일 종목 또는 섹터 한도를 초과할 때"], "required_evidence": ["RiskAssessment", "잔고", "포지션", "VI 상태", "시장 레짐"]}, {"role_id": "execution_trader", "title": "Execution Trader", "mandate": "주문 상태, 부분 체결, 호가 공백, API 장애, 재시도 정책을 관리한다.", "horizon": "실시간", "risk_posture": "보수적", "primary_questions": ["지금 주문을 넣으면 실제로 원하는 가격 근처에서 체결되는가", "실패/부분체결/중복주문 발생 시 상태 복구가 가능한가", "모의투자와 실전투자 모드가 명확히 분리됐는가"], "blocks_trade_when": ["주문 상태 추적이 불가능할 때", "API rate limit 또는 네트워크 장애가 지속될 때", "실전 주문 가드가 명시적으로 해제되지 않았을 때"], "required_evidence": ["주문번호", "체결조회", "평균체결가", "미체결수량", "감사 로그"]}], "model_risk_controls": [{"control_id": "data_grounding", "name": "Data Grounding", "purpose": "AI 판단이 실제 입력 데이터와 연결되어 있는지 확인한다.", "pass_condition": "모든 핵심 근거가 수집 데이터 또는 명시된 결측 상태와 연결됨", "failure_action": "NO_SIGNAL 및 데이터 보강 요청"}, {"control_id": "uncertainty_required", "name": "Uncertainty Required", "purpose": "확률/불확실성/반대 가능성을 강제한다.", "pass_condition": "confidence, risk_score, opposing_scenarios, uncertainty_factors 존재", "failure_action": "파싱 실패로 처리하고 리스크 점수 상향"}, {"control_id": "no_future_certainty", "name": "No Future Certainty", "purpose": "미래 단정과 허위 뉴스/재무 수치 생성을 차단한다.", "pass_condition": "단정 표현, 출처 없는 뉴스, 미제공 숫자 없음", "failure_action": "신호 무효화 및 감사 로그 기록"}, {"control_id": "validation_gate", "name": "Validation Gate", "purpose": "백테스트와 표본외 검증 없는 전략 집행을 제한한다.", "pass_condition": "워크포워드/OOS/거래비용 반영 결과가 최신 상태", "failure_action": "실전투자 차단, 모의투자만 허용"}], "decision_policy": {"risk_engine_priority": "AI BUY 신호보다 리스크 엔진 차단권이 우선", "default_when_uncertain": "NO_SIGNAL", "real_trading_requirement": "검증 게이트 통과와 KIS_ALLOW_REAL_TRADING=true 필요"}}, "operational_status": {"progress_pct": 50, "phase": "1-2단계 연결부: KIS 연결/데이터 저장/주문 전 리스크 게이트", "blocking_issue": "KIS token 단계 실패: KIS가 요청을 거부했습니다. 모의투자 앱키/시크릿, 계좌번호, Open API 승인 상태를 확인하세요.", "next_actions": [{"priority": "P0", "area": "KIS", "action": "python3 main.py --check-kis 실행 후 토큰/잔고/현재가 점검 통과"}, {"priority": "P1", "area": "Market", "action": "KOSPI 상위 30 중 1-2개 종목으로 WebSocket 체결/호가 수신 검증"}, {"priority": "P2", "area": "Risk", "action": "체결 전 리스크 게이트의 일일손실/연속손실/유동성/VI 차단을 통합 테스트"}, {"priority": "P2", "area": "Dashboard", "action": "모의투자/실전투자 패널과 체결 로그를 로컬 서버에서 확인"}, {"priority": "P3", "area": "Real Trading", "action": "실전투자는 키 미설정 상태 유지. 검증 완료 전 KIS_ALLOW_REAL_TRADING=false 유지"}]}};
+function money(v) { return Number(v || 0).toLocaleString('ko-KR') + '원'; }
+function pct(v) { return String(v) + '%'; }
+function modeCard(m) {
+  const style = `--accent:${m.accent}`;
+  return `<section class="mode ${m.active ? 'active' : ''}" style="${style}">
+    <h2>${m.label}</h2>
+    <div class="sub">${m.description}</div>
+    <div class="badge"><span class="dot ${m.configured ? 'on' : 'off'}"></span>${m.configured ? 'API 설정 완료' : 'API 설정 필요'}</div>
+    <div class="metric"><span class="label">계좌</span><span class="value">${m.account_masked}</span></div>
+    <div class="metric"><span class="label">주문 상태</span><span class="value">${m.guard_text}</span></div>
+    <div class="metric"><span class="label">상태</span><span class="value">${m.status_text}</span></div>
+  </section>`;
+}
+function metric(k, v) { return `<div class="metric"><span class="label">${k}</span><span class="value">${v}</span></div>`; }
+function eventRow(e) {
+  return `<div class="event"><div><span class="event-type">${e.event_type}</span> <span class="sev-${e.severity}">${e.severity}</span></div>
+  <div class="sub">${e.created_at} · ${e.source}</div>
+  <div>${JSON.stringify(e.payload)}</div></div>`;
+}
+function realtimeLine(label, event, path) {
+  if (!event) return metric(label, '없음');
+  let value = event.created_at;
+  try {
+    const payload = event.payload || {};
+    const node = path.reduce((acc, key) => acc && acc[key], payload);
+    if (node && typeof node === 'object') {
+      const ticker = node.ticker || payload.ticker || '';
+      const price = node.price || node.best_bid || '';
+      value = `${ticker} ${price ? Number(price).toLocaleString('ko-KR') : ''} · ${event.created_at}`;
+    }
+  } catch (_) {}
+  return metric(label, value);
+}
+function roleCard(r) {
+  return `<div class="role"><strong>${r.title}</strong>
+    <div class="meta">${r.horizon} · ${r.risk_posture}</div>
+    <div class="sub">${r.mandate}</div>
+    <ul>${r.blocks_trade_when.slice(0,2).map(x => `<li>${x}</li>`).join('')}</ul>
+  </div>`;
+}
+function controlCard(c) {
+  return `<div class="control"><strong>${c.name}</strong>
+    <p>${c.purpose}</p>
+    <p><span class="label">실패 시</span> ${c.failure_action}</p>
+  </div>`;
+}
+function nextActionCard(a) {
+  return `<div class="control"><strong>${a.priority} · ${a.area}</strong><p>${a.action}</p></div>`;
+}
+function aiDecisionPanel(decisionEvent) {
+  if (!decisionEvent) {
+    return `<div class="ai-card"><strong>최근 위원회 분석 없음</strong><p><code>python3 main.py --ai-committee 005930</code>로 로컬 투자위원회 분석을 실행할 수 있습니다.</p></div>`;
+  }
+  const d = decisionEvent.payload;
+  const signals = (d.signals || []).map(s => `<div class="control"><strong>${s.title} · ${s.signal}</strong><p>${s.narrative}</p></div>`).join('');
+  return `<div class="ai-card"><strong>${d.ticker} · 최종 신호 ${d.final_signal}</strong>
+    <p>확신도 ${d.confidence}% · 복합 리스크 ${d.composite_risk_score}/10 · 이견 ${d.disagreement_level} · 생성 ${d.generated_at}</p>
+  </div>${signals}`;
+}
+function candidateList(signalEvent) {
+  if (!signalEvent) return '<div class="sub">최근 스크리닝 후보 없음</div>';
+  const candidates = signalEvent.payload.candidates || [];
+  if (!candidates.length) return '<div class="sub">최근 스크리닝 후보 없음</div>';
+  return candidates.slice(0, 8).map(c => `<div class="metric"><span class="label">${c.ticker}</span><span class="value">${c.name || ''} ${c.gap_pct !== undefined ? c.gap_pct + '%' : ''}</span></div>`).join('');
+}
+function renderApp() {
+document.getElementById('app').innerHTML = `
+  <div class="mode-strip">${STATE.modes.map(modeCard).join('')}</div>
+  <div class="grid">
+    <aside>
+      <section class="panel"><h3>Strategy State</h3><div class="content">
+        ${metric('전략', STATE.strategy.name)}
+        ${metric('갭다운 기준', pct(STATE.strategy.gap_down_threshold))}
+        ${metric('RSI 기준', `RSI(${STATE.strategy.rsi_period}) <= ${STATE.strategy.rsi_buy_threshold}`)}
+        ${metric('익절 / 손절', `${STATE.strategy.take_profit_pct}% / ${STATE.strategy.stop_loss_pct}%`)}
+        ${metric('최대 포지션', STATE.strategy.max_positions)}
+        ${metric('종목당 주문금액', money(STATE.strategy.order_amount))}
+      </div></section>
+      <section class="panel" style="margin-top:14px"><h3>Risk Gate</h3><div class="content">
+        ${metric('일일 손실 제한', STATE.risk.daily_loss_limit + '%')}
+        ${metric('연속 손실 차단', STATE.risk.consecutive_loss_limit + '회')}
+        ${metric('단일 종목 한도', STATE.risk.single_position_limit + '%')}
+        ${metric('섹터 한도', STATE.risk.sector_limit + '%')}
+        ${metric('Emergency Stop', STATE.risk.emergency_active ? 'ACTIVE' : 'CLEAR')}
+        <div class="gauge"><div class="fill" style="width:${STATE.risk.emergency_active ? 100 : 18}%"></div></div>
+      </div></section>
+    </aside>
+    <main>
+      <section class="panel"><h3>Operating Panels</h3><div class="content status">
+        <div class="tile"><span class="label">시장 상태</span><div class="big">${STATE.panels.market}</div></div>
+        <div class="tile"><span class="label">리스크</span><div class="big">${STATE.panels.risk}</div></div>
+        <div class="tile"><span class="label">주문/체결</span><div class="big">${STATE.panels.orders}</div></div>
+        <div class="tile"><span class="label">AI 분석</span><div class="big">${STATE.panels.ai}</div></div>
+      </div></section>
+      <section class="panel" style="margin-top:14px"><h3>Realtime Market Data</h3><div class="content">
+        ${metric('체결 이벤트', STATE.realtime.trade_count)}
+        ${metric('호가 이벤트', STATE.realtime.orderbook_count)}
+        ${realtimeLine('최근 체결', STATE.realtime.latest_trade, ['trade'])}
+        ${realtimeLine('최근 호가', STATE.realtime.latest_orderbook, ['orderbook'])}
+        ${metric('WebSocket 상태', STATE.realtime.websocket_status ? `${STATE.realtime.websocket_status.event_type} · ${STATE.realtime.websocket_status.created_at}` : '대기')}
+      </div></section>
+      <section class="panel" style="margin-top:14px"><h3>KIS Diagnostics</h3><div class="content">
+        ${metric('운용 모드', STATE.active_mode === 'paper' ? '모의투자 전용' : '실전투자')}
+        ${metric('모의투자 준비', STATE.kis_diagnostics.paper_only_ready ? 'READY' : 'CHECK REQUIRED')}
+        ${metric('실전 키 필요 여부', STATE.kis_diagnostics.real_credentials_required ? '필요' : '불필요')}
+        ${metric('최근 점검', STATE.kis_diagnostics.latest_check ? `${STATE.kis_diagnostics.latest_check.payload.stage} · ${STATE.kis_diagnostics.latest_check.payload.ok ? 'OK' : 'FAIL'}` : '없음')}
+        <div class="ai-card"><strong>진단 힌트</strong><p>${STATE.kis_diagnostics.last_error_hint}</p></div>
+      </div></section>
+      <section class="panel" style="margin-top:14px"><h3>Next Actions</h3><div class="content">
+        ${metric('진행률', STATE.operational_status.progress_pct + '%')}
+        ${metric('현재 단계', STATE.operational_status.phase)}
+        <div class="ai-card"><strong>차단 이슈</strong><p>${STATE.operational_status.blocking_issue}</p></div>
+        ${STATE.operational_status.next_actions.map(nextActionCard).join('')}
+      </div></section>
+      <section class="panel" style="margin-top:14px"><h3>AI Cost Control</h3><div class="content">
+        ${metric('Universe', `${STATE.ai_cost_policy.universe_name} · 상위 ${STATE.ai_cost_policy.universe_size}개`)}
+        ${metric('일일 AI 분석 한도', STATE.ai_cost_policy.max_analyses_per_day + '종목')}
+        ${metric('재분석 쿨다운', STATE.ai_cost_policy.reanalyze_cooldown_min + '분')}
+        ${metric('스크리닝 후보만 분석', STATE.ai_cost_policy.require_strategy_candidate ? 'ON' : 'OFF')}
+        <div class="ai-card"><strong>비용 정책</strong><p>전체 종목을 AI로 분석하지 않습니다. KOSPI 시총 상위 30에서 전략/리스크 필터를 통과한 후보만 심층 분석합니다.</p></div>
+        <div class="ai-card"><strong>최근 AI 분석 후보</strong>${candidateList(STATE.ai_cost_policy.latest_strategy_signal)}</div>
+      </div></section>
+      <section class="panel" style="margin-top:14px"><h3>Portfolio Exposure</h3><div class="content heatmap">
+        <div class="sector"><strong>반도체</strong><span>실시간 exposure 연결 예정</span></div>
+        <div class="sector"><strong>자동차</strong><span>실시간 exposure 연결 예정</span></div>
+        <div class="sector"><strong>금융</strong><span>실시간 exposure 연결 예정</span></div>
+        <div class="sector"><strong>플랫폼</strong><span>실시간 exposure 연결 예정</span></div>
+        <div class="sector"><strong>바이오</strong><span>실시간 exposure 연결 예정</span></div>
+        <div class="sector"><strong>화학/에너지</strong><span>실시간 exposure 연결 예정</span></div>
+      </div></section>
+      <section class="panel" style="margin-top:14px"><h3>AI Decision Explainability</h3><div class="content">
+        <div class="ai-card"><strong>Confidence Gauge</strong><p>AI 신호는 리스크 엔진 승인 전까지 주문으로 전환되지 않습니다.</p></div>
+        <div class="ai-card"><strong>Disagreement Visualization</strong><p>전문가 의견 충돌이 HIGH 이상이면 기본값은 판단 보류입니다.</p></div>
+        <div class="ai-card"><strong>Failure Scenario</strong><p>데이터 부족, 시장 붕괴, 유동성 부족, VI 감지 시 좋은 종목도 차단합니다.</p></div>
+      </div></section>
+      <section class="panel" style="margin-top:14px"><h3>Latest AI Committee Decision</h3><div class="content">
+        ${aiDecisionPanel(STATE.ai_decision)}
+      </div></section>
+      <section class="panel" style="margin-top:14px"><h3>Institutional AI Investment Committee</h3><div class="content">
+        <div class="committee">${STATE.ai_governance.committee_roles.map(roleCard).join('')}</div>
+      </div></section>
+    </main>
+    <aside>
+      <section class="panel"><h3>Realtime Execution Log</h3><div class="content">
+        <div class="terminal">${STATE.events.length ? STATE.events.map(eventRow).join('') : '아직 기록된 이벤트가 없습니다. 주문, 리스크 차단, 시세 수신 이벤트가 여기에 누적됩니다.'}</div>
+      </div></section>
+      <section class="panel" style="margin-top:14px"><h3>Event Counts</h3><div class="content">
+        ${Object.entries(STATE.event_counts).map(([k,v]) => metric(k, v)).join('') || metric('events', 0)}
+      </div></section>
+      <section class="panel" style="margin-top:14px"><h3>AI Model Risk Controls</h3><div class="content">
+        ${STATE.ai_governance.model_risk_controls.map(controlCard).join('')}
+      </div></section>
+    </aside>
+  </div>`;
+}
+async function refreshState() {
+  try {
+    const response = await fetch('/api/state', { cache: 'no-store' });
+    if (!response.ok) return;
+    STATE = await response.json();
+    renderApp();
+  } catch (_) {
+    // Static file mode has no API endpoint; keep the embedded snapshot.
+  }
+}
+renderApp();
+setInterval(refreshState, 3000);
+</script>
+</body>
+</html>

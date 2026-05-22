@@ -1,0 +1,42 @@
+{
+  "permissions": {
+    "allow": [
+      "Skill(claude-api)",
+      "Bash(open *)",
+      "Bash(git add *)",
+      "Bash(git commit *)",
+      "Bash(git push *)",
+      "Bash(pip show *)",
+      "Bash(pip install *)",
+      "Bash(python *)",
+      "WebFetch(domain:apiportal.koreainvestment.com)",
+      "WebFetch(domain:github.com)",
+      "WebFetch(domain:raw.githubusercontent.com)",
+      "Bash(gh repo *)",
+      "Bash(gh api *)",
+      "Bash(python3 -c \"import sys,json; [print\\(f['name']\\) for f in json.load\\(sys.stdin\\)]\")",
+      "Bash(python3 -c ' *)",
+      "Bash(curl -s \"https://raw.githubusercontent.com/koreainvestment/open-trading-api/main/examples_user/domestic_stock/domestic_stock_functions.py\")",
+      "Bash(curl -s \"https://raw.githubusercontent.com/koreainvestment/open-trading-api/main/examples_llm/kis_auth.py\")",
+      "Bash(curl -s \"https://raw.githubusercontent.com/koreainvestment/open-trading-api/main/examples_llm/domestic_stock/inquire_balance/inquire_balance.py\")",
+      "Bash(curl -s \"https://raw.githubusercontent.com/koreainvestment/open-trading-api/main/examples_llm/domestic_stock/inquire_time_itemchartprice/inquire_time_itemchartprice.py\")",
+      "Bash(curl -s \"https://raw.githubusercontent.com/koreainvestment/open-trading-api/main/examples_llm/domestic_stock/inquire_daily_itemchartprice/inquire_daily_itemchartprice.py\")",
+      "Bash(python3 -c \"import json; d=json.load\\(open\\('/Users/wonilpark/StockPredict/trading_bot/.kis_token_paper.json'\\)\\); print\\('expiry:', d['expiry']\\)\")",
+      "Bash(grep *)",
+      "Bash(kill 40725 38463 38383 46522)",
+      "Bash(python3 *)",
+      "Bash(curl -s http://127.0.0.1:8765/api/state)",
+      "Bash(kill 49742)",
+      "Bash(kill %1)",
+      "Bash(kill 50795 50730)",
+      "Bash(kill 50907)",
+      "Bash(sqlite3 /Users/wonilpark/StockPredict/trading_bot/data/trading_bot.sqlite3 \".tables\")",
+      "Bash(sqlite3 /Users/wonilpark/StockPredict/trading_bot/data/trading_bot.sqlite3 \"SELECT payload FROM events WHERE event_type='kis_check' ORDER BY id DESC LIMIT 5;\")",
+      "Bash(sed -i '' 's|SLACK_BOT_TOKEN=xoxb-xxxxxxxxxxxx-xxxxxxxxxxxx-xxxxxxxxxxxxxxxxxxxxxxxx|SLACK_BOT_TOKEN=xoxb-11189664670578-11193328983700-BnorJrspvImxvJEfnJD9W85N|' /Users/wonilpark/StockPredict/trading_bot/.env)",
+      "Bash(sed -i '' 's|SLACK_CHANNEL=#trading-alerts|SLACK_CHANNEL=#투자프로그램|' /Users/wonilpark/StockPredict/trading_bot/.env)",
+      "Bash(kill 4431 2715)",
+      "Bash(.venv/bin/python main.py --run-all --dashboard-host 127.0.0.1 --dashboard-port 8080 --paper-orders)",
+      "Bash(echo \"PID: $!\")"
+    ]
+  }
+}
