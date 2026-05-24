@@ -1,0 +1,130 @@
+{
+  "__inputs": [],
+  "__requires": [
+    {"type": "grafana", "id": "grafana", "name": "Grafana", "version": "10.0.0"},
+    {"type": "datasource", "id": "prometheus", "name": "Prometheus", "version": "1.0.0"}
+  ],
+  "annotations": {"list": []},
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "id": 1,
+      "title": "주문 총계 (오늘)",
+      "type": "stat",
+      "gridPos": {"h": 4, "w": 4, "x": 0, "y": 0},
+      "targets": [{
+        "expr": "sum(trading_orders_total)",
+        "legendFormat": "주문"
+      }]
+    },
+    {
+      "id": 2,
+      "title": "체결 총계 (오늘)",
+      "type": "stat",
+      "gridPos": {"h": 4, "w": 4, "x": 4, "y": 0},
+      "targets": [{
+        "expr": "sum(trading_fills_total)",
+        "legendFormat": "체결"
+      }]
+    },
+    {
+      "id": 3,
+      "title": "총 체결금액 (원)",
+      "type": "stat",
+      "gridPos": {"h": 4, "w": 4, "x": 8, "y": 0},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyKRW",
+          "decimals": 0
+        }
+      },
+      "targets": [{
+        "expr": "sum(trading_fill_value_krw_total)",
+        "legendFormat": "체결금액"
+      }]
+    },
+    {
+      "id": 4,
+      "title": "총 수수료 (원)",
+      "type": "stat",
+      "gridPos": {"h": 4, "w": 4, "x": 12, "y": 0},
+      "fieldConfig": {"defaults": {"unit": "currencyKRW"}},
+      "targets": [{
+        "expr": "sum(trading_commission_krw_total)",
+        "legendFormat": "수수료"
+      }]
+    },
+    {
+      "id": 5,
+      "title": "슬리피지 분포 (bps)",
+      "type": "histogram",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 4},
+      "targets": [{
+        "expr": "trading_slippage_bps_bucket",
+        "legendFormat": "{{ticker}} {{side}}"
+      }]
+    },
+    {
+      "id": 6,
+      "title": "체결 레이턴시 분포 (ms)",
+      "type": "histogram",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 4},
+      "targets": [{
+        "expr": "trading_order_to_fill_ms_bucket",
+        "legendFormat": "{{ticker}} {{side}}"
+      }]
+    },
+    {
+      "id": 7,
+      "title": "종목별 슬리피지 평균 (bps)",
+      "type": "bargauge",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 12},
+      "targets": [{
+        "expr": "rate(trading_slippage_bps_sum[1h]) / rate(trading_slippage_bps_count[1h])",
+        "legendFormat": "{{ticker}}"
+      }]
+    },
+    {
+      "id": 8,
+      "title": "체결률 by 상태",
+      "type": "piechart",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 12},
+      "targets": [{
+        "expr": "sum by (status) (trading_orders_total)",
+        "legendFormat": "{{status}}"
+      }]
+    },
+    {
+      "id": 9,
+      "title": "진행중 주문 수",
+      "type": "timeseries",
+      "gridPos": {"h": 6, "w": 12, "x": 0, "y": 20},
+      "targets": [{
+        "expr": "sum(trading_open_orders)",
+        "legendFormat": "open orders"
+      }]
+    },
+    {
+      "id": 10,
+      "title": "호가 스프레드 분포 (bps)",
+      "type": "timeseries",
+      "gridPos": {"h": 6, "w": 12, "x": 12, "y": 20},
+      "targets": [{
+        "expr": "rate(trading_spread_bps_sum[5m]) / rate(trading_spread_bps_count[5m])",
+        "legendFormat": "{{ticker}} spread avg"
+      }]
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 38,
+  "tags": ["trading", "execution", "telemetry"],
+  "time": {"from": "now-6h", "to": "now"},
+  "timepicker": {},
+  "timezone": "Asia/Seoul",
+  "title": "Execution Telemetry",
+  "version": 1
+}

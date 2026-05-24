@@ -36,7 +36,17 @@
       "Bash(sed -i '' 's|SLACK_CHANNEL=#trading-alerts|SLACK_CHANNEL=#투자프로그램|' /Users/wonilpark/StockPredict/trading_bot/.env)",
       "Bash(kill 4431 2715)",
       "Bash(.venv/bin/python main.py --run-all --dashboard-host 127.0.0.1 --dashboard-port 8080 --paper-orders)",
-      "Bash(echo \"PID: $!\")"
+      "Bash(echo \"PID: $!\")",
+      "Bash(pip3 list *)",
+      "Bash(/usr/bin/python3 -m pytest tests/test_factor_attribution.py tests/test_quant_validation.py -q)",
+      "Bash(trading_bot/.venv/bin/pip install *)",
+      "Bash(trading_bot/.venv/bin/python3 -m pytest tests/test_factor_attribution.py tests/test_quant_validation.py -q)",
+      "Bash(trading_bot/.venv/bin/python3 *)",
+      "Bash(sqlite3 /Users/wonilpark/StockPredict/data/trading.db \".tables\")",
+      "Bash(sqlite3 /Users/wonilpark/StockPredict/data/trading.db \"SELECT COUNT\\(*\\) as count, side FROM trades GROUP BY side\")",
+      "Bash(sqlite3 /Users/wonilpark/StockPredict/data/trading.db \"SELECT COUNT\\(*\\) FROM trades WHERE pnl_krw IS NOT NULL\")",
+      "Bash(sqlite3 /Users/wonilpark/StockPredict/trading_bot/data/trading_bot.sqlite3 \"SELECT COUNT\\(*\\) FROM trades\")",
+      "Bash(sqlite3 *)"
     ]
   }
 }

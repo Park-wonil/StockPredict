@@ -19,7 +19,8 @@ from src.core.logger import get_logger
 
 _log = get_logger("core.db")
 
-_DEFAULT_DB = Path("data/trading.db")
+# 실행 위치와 무관하게 항상 동일한 경로를 바라보도록 절대경로 사용
+_DEFAULT_DB = Path(__file__).resolve().parents[2] / "data" / "trading.db"
 
 
 class TradeDB:
@@ -146,6 +147,59 @@ class TradeDB:
                     round(pnl_krw, 2), round(pnl_pct, 4), trade_id,
                 ),
             )
+
+    def trade_stats(self, limit: int = 100, dry_run: bool = False) -> dict:
+        """
+        최근 N건 청산 거래 기반 성과 통계.
+
+        Kelly 계산·성과 피드백 루프에 사용.
+        dry_run=False 이면 실전 거래만, True 이면 전체.
+        Returns:
+            {win_rate, avg_win_pct, avg_loss_pct, sharpe,
+             mean_pnl_pct, std_pnl_pct, n_trades, n_wins, n_losses}
+        """
+        import math
+        query = (
+            "SELECT pnl_pct FROM trades WHERE pnl_krw IS NOT NULL "
+            + ("" if dry_run else "AND dry_run=0 ")
+            + "ORDER BY id DESC LIMIT ?"
+        )
+        with self._conn() as conn:
+            rows = conn.execute(query, (limit,)).fetchall()
+
+        pnls = [r["pnl_pct"] for r in rows if r["pnl_pct"] is not None]
+        n = len(pnls)
+        if n == 0:
+            return {"n_trades": 0}
+
+        wins = [p for p in pnls if p > 0]
+        losses = [p for p in pnls if p <= 0]
+        mean_pnl = sum(pnls) / n
+        var_pnl = sum((p - mean_pnl) ** 2 for p in pnls) / n
+        std_pnl = math.sqrt(var_pnl) if var_pnl > 0 else 0.0
+        sharpe = (mean_pnl / std_pnl * math.sqrt(252)) if std_pnl > 0 else 0.0
+
+        return {
+            "n_trades": n,
+            "n_wins": len(wins),
+            "n_losses": len(losses),
+            "win_rate": len(wins) / n if n > 0 else 0.0,
+            "avg_win_pct": sum(wins) / len(wins) if wins else 0.0,
+            "avg_loss_pct": abs(sum(losses) / len(losses)) if losses else 0.0,
+            "mean_pnl_pct": mean_pnl,
+            "std_pnl_pct": std_pnl,
+            "sharpe": sharpe,
+        }
+
+    def peak_portfolio_value(self) -> float | None:
+        """portfolio_snapshots 테이블에서 역대 최고 포트폴리오 가치를 반환한다."""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT MAX(total_value) as peak FROM portfolio_snapshots"
+            ).fetchone()
+        if row and row["peak"]:
+            return float(row["peak"])
+        return None
 
     def recent_trades(self, limit: int = 50) -> List[dict]:
         with self._conn() as conn:

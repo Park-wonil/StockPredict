@@ -8,12 +8,20 @@ from __future__ import annotations
 import time
 import os
 from datetime import datetime, timedelta
+from typing import Any, Optional
 
 from src.core import get_logger
 from src.execution.audit import ExecutionAuditLogger
 from src.execution.models import OrderRequest, OrderResult
 
 _log = get_logger("execution.engine")
+
+try:
+    from src.execution.telemetry.service import telemetry as _telemetry
+    _TELEMETRY_ENABLED = True
+except ImportError:
+    _telemetry = None  # type: ignore[assignment]
+    _TELEMETRY_ENABLED = False
 
 
 class ExecutionEngine:
@@ -29,6 +37,7 @@ class ExecutionEngine:
         fill_poll_delay_sec: float = 0.5,
         cancel_unfilled: bool = True,
         audit_logger: ExecutionAuditLogger | None = None,
+        enable_telemetry: bool = True,
     ) -> None:
         self.broker = broker
         self.dry_run = dry_run
@@ -40,11 +49,31 @@ class ExecutionEngine:
         self.cancel_unfilled = cancel_unfilled
         self.audit = audit_logger or ExecutionAuditLogger()
         self._recent: dict[str, datetime] = {}
+        self._telemetry_enabled = enable_telemetry and _TELEMETRY_ENABLED
+        self._order_context: dict[str, dict] = {}  # order_id → {orderbook, market_price}
 
-    def submit_order(self, request: OrderRequest) -> OrderResult:
+    def submit_order(
+        self,
+        request: OrderRequest,
+        *,
+        orderbook: Optional[dict[str, Any]] = None,
+        market_price: Optional[float] = None,
+    ) -> OrderResult:
         key = self._idempotency_key(request)
         now = datetime.now()
         self._prune_recent(now)
+
+        # 텔레메트리: 주문 생성 이벤트
+        order_id: Optional[str] = None
+        if self._telemetry_enabled and _telemetry:
+            try:
+                order_id = _telemetry.on_order_created(request)
+                self._order_context[order_id] = {
+                    "orderbook": orderbook,
+                    "market_price": market_price,
+                }
+            except Exception as _te:
+                _log.debug("[TELEMETRY] on_order_created failed: %s", _te)
 
         if key in self._recent:
             _log.error("[DUPLICATE] %s %s %s주", request.side, request.ticker, request.quantity)
@@ -56,17 +85,20 @@ class ExecutionEngine:
                 error="duplicate order rejected",
             )
             self.audit.log(result)
+            self._emit_completed(order_id, result)
             return result
         self._recent[key] = now
 
         prod_guard = self._prod_guard(request)
         if prod_guard is not None:
             self.audit.log(prod_guard)
+            self._emit_completed(order_id, prod_guard)
             return prod_guard
 
         affordability = self._check_buyable(request)
         if affordability is not None:
             self.audit.log(affordability)
+            self._emit_completed(order_id, affordability)
             return affordability
 
         if self.dry_run:
@@ -84,6 +116,8 @@ class ExecutionEngine:
                 attempts=1,
             )
             self.audit.log(result)
+            self._emit_submitted(order_id, result)
+            self._emit_completed(order_id, result)
             return result
 
         last_error = None
@@ -105,6 +139,7 @@ class ExecutionEngine:
                     remaining_quantity=request.quantity,
                     raw=raw,
                 )
+                self._emit_submitted(order_id, result)
                 self._refresh_fill_status(result)
                 self._cancel_unfilled_if_needed(result)
                 _log.info(
@@ -113,6 +148,7 @@ class ExecutionEngine:
                     result.status, order_no or "?",
                 )
                 self.audit.log(result)
+                self._emit_completed(order_id, result)
                 return result
             except Exception as e:
                 last_error = e
@@ -132,6 +168,7 @@ class ExecutionEngine:
             error=str(last_error) if last_error else "order failed",
         )
         self.audit.log(result)
+        self._emit_completed(order_id, result)
         return result
 
     def _check_buyable(self, request: OrderRequest) -> OrderResult | None:
@@ -278,3 +315,26 @@ class ExecutionEngine:
     def _prune_recent(self, now: datetime) -> None:
         cutoff = now - timedelta(seconds=self.duplicate_window_sec)
         self._recent = {k: v for k, v in self._recent.items() if v >= cutoff}
+
+    # ── telemetry helpers (절대 예외 전파 금지) ────────────────────────────────
+
+    def _emit_submitted(self, order_id: Optional[str], result: OrderResult) -> None:
+        if not self._telemetry_enabled or not _telemetry or order_id is None:
+            return
+        try:
+            _telemetry.on_order_submitted(order_id, result)
+        except Exception as e:
+            _log.debug("[TELEMETRY] on_order_submitted failed: %s", e)
+
+    def _emit_completed(self, order_id: Optional[str], result: OrderResult) -> None:
+        if not self._telemetry_enabled or not _telemetry or order_id is None:
+            return
+        try:
+            ctx = self._order_context.pop(order_id, {})
+            _telemetry.on_order_completed(
+                order_id, result,
+                orderbook=ctx.get("orderbook"),
+                market_price_at_order=ctx.get("market_price"),
+            )
+        except Exception as e:
+            _log.debug("[TELEMETRY] on_order_completed failed: %s", e)

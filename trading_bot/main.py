@@ -34,6 +34,7 @@ for _noisy in ("pykrx", "pykrx.website", "requests", "urllib3"):
     logging.getLogger(_noisy).setLevel(logging.CRITICAL)
 
 from config import cfg
+from src.market.clock import build_market_clock, is_buy_window
 
 # ── 로깅 설정 ────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -50,10 +51,23 @@ KST = pytz.timezone('Asia/Seoul')
 
 # ── 전역 상태 ─────────────────────────────────────────────────────────────────
 _candidates: list[dict] = []
+_last_offhours_phase_key: str | None = None
+
+
+def _init_telemetry() -> None:
+    """execution telemetry 초기화 — 실패해도 봇 구동에 영향 없음."""
+    try:
+        from src.execution.telemetry import telemetry, start_metrics_server
+        telemetry.init()
+        start_metrics_server(port=9100)
+        logger.info("[TELEMETRY] ExecutionTelemetryService initialized")
+    except Exception as e:
+        logger.warning("[TELEMETRY] init failed (non-fatal): %s", e)
 
 
 def build_components(dry_run: bool = False):
     """클라이언트 및 전략 컴포넌트 초기화"""
+    _init_telemetry()
     from src.api.kis_client import KISClient
     from src.strategy.screener import GapDownScreener
     from src.strategy.trader import Trader
@@ -109,10 +123,30 @@ def _is_configured_slack() -> bool:
 
 def job_scan_and_buy(screener, trader, slack):
     """5분 간격 — 갭다운+RSI 스캔 후 즉시 매수 (09:00~15:00)"""
-    global _candidates
-    from datetime import time as dtime
-    now = datetime.now(KST).time()
-    if not (dtime(9, 0) <= now <= dtime(15, 0)):
+    global _candidates, _last_offhours_phase_key
+    now_dt = datetime.now(KST)
+    clock = build_market_clock(now_dt)
+    if not clock["is_buy_window"]:
+        phase_key = f"{now_dt.date()}:{clock['phase']}"
+        if phase_key != _last_offhours_phase_key:
+            _last_offhours_phase_key = phase_key
+            try:
+                from src.core import EventStore
+                EventStore().append(
+                    "offhours_status",
+                    "job_scan_and_buy",
+                    {
+                        "phase": clock["phase"],
+                        "label": clock["label"],
+                        "next_buy_start": clock["next_buy_start"],
+                        "reason": "outside_buy_window",
+                        "action": clock["next_action"],
+                    },
+                    severity="INFO",
+                )
+            except Exception:
+                logger.debug("장외 상태 이벤트 기록 실패", exc_info=True)
+            logger.info("장외 상태: %s — %s", clock["label"], clock["next_action"])
         return
 
     prev_tickers = {c["ticker"] for c in _candidates}
@@ -126,13 +160,82 @@ def job_scan_and_buy(screener, trader, slack):
         slack.send('\n'.join(lines))
 
     if not _candidates:
-        logger.debug("스캔 %s — 후보 없음", now.strftime("%H:%M"))
+        logger.debug("스캔 %s — 후보 없음", now_dt.strftime("%H:%M"))
         return
 
-    logger.info("스캔 %s — %d종목 후보", now.strftime("%H:%M"), len(_candidates))
+    logger.info("스캔 %s — %d종목 후보", now_dt.strftime("%H:%M"), len(_candidates))
     bought = trader.evaluate_and_buy(_candidates)
     if bought:
         logger.info("매수 완료: %d종목", len(bought))
+
+
+def job_offhours_prepare(screener, slack=None) -> list[dict]:
+    """장외 후보 준비. 주문은 하지 않고 다음 장 시작 후 재검증할 watchlist만 남긴다."""
+    global _candidates
+    clock = build_market_clock()
+    _candidates = screener.screen(threshold_pct=cfg.GAP_DOWN_THRESHOLD)
+    candidates = [
+        {
+            "ticker": c.get("ticker"),
+            "name": c.get("name"),
+            "gap_pct": c.get("gap_pct"),
+            "volume_ratio": c.get("volume_ratio"),
+            "atr": c.get("atr"),
+            "score": c.get("score"),
+            "sector": c.get("sector"),
+        }
+        for c in _candidates[:20]
+    ]
+    try:
+        from src.core import EventStore
+        EventStore().append(
+            "offhours_plan",
+            "job_offhours_prepare",
+            {
+                "phase": clock["phase"],
+                "label": clock["label"],
+                "next_buy_start": clock["next_buy_start"],
+                "candidate_count": len(_candidates),
+                "candidates": candidates,
+                "policy": "no_orders_outside_buy_window_revalidate_at_open",
+            },
+            severity="INFO",
+        )
+    except Exception:
+        logger.debug("장외 준비 이벤트 기록 실패", exc_info=True)
+    logger.info("장외 준비 완료 | 후보=%d | 다음 매수창=%s", len(_candidates), clock["next_buy_start"])
+    if candidates and slack:
+        lines = [f"🧭 *장외 후보 준비 {len(_candidates)}종목* — 다음 장 시작 후 재검증"]
+        for c in candidates[:5]:
+            lines.append(f"  • {c.get('name')}({c.get('ticker')}) 갭: {float(c.get('gap_pct') or 0):+.1f}%")
+        slack.send("\n".join(lines))
+    return _candidates
+
+
+def job_dart_prescan():
+    """08:55 — 장 시작 직전 DART 공시 캐시 프리워밍.
+
+    전날 밤 수집한 후보 종목(_candidates)의 DART 위험 분류를 미리 조회해
+    6시간 캐시에 저장. 이후 09:00 매수 스캔에서 DART API 호출 없이 즉시 판단.
+    DART API 키가 없으면 건너뜀.
+    """
+    if not cfg.DART_FILTER_ENABLED or not cfg.DART_API_KEY:
+        return
+    global _candidates
+    tickers = [c.get("ticker") for c in _candidates if c.get("ticker")]
+    if not tickers:
+        return
+    try:
+        from src.market.dart_filter import check_dart_risk_batch
+        results = check_dart_risk_batch(tickers, cfg.DART_API_KEY, cfg.DART_LOOKBACK_DAYS)
+        blocked = [t for t, r in results.items() if not r.is_tradeable]
+        caution = [t for t, r in results.items() if r.risk_level == 'CAUTION']
+        logger.info(
+            "DART 프리스캔 완료 | %d종목 | 차단=%d | 주의=%d",
+            len(tickers), len(blocked), len(caution),
+        )
+    except Exception as e:
+        logger.warning("DART 프리스캔 실패 (장 시작 시 온디맨드 조회로 대체): %s", e)
 
 
 def job_ai_committee_candidates():
@@ -219,6 +322,22 @@ def run_scheduler(dry_run: bool = False, realtime_monitor: bool = True):
         'interval', minutes=5,
         id='scan_and_buy',
     )
+    scheduler.add_job(
+        lambda: job_offhours_prepare(screener, slack),
+        CronTrigger(day_of_week='mon-fri', hour=8, minute=50, timezone=KST),
+        id='preopen_prepare',
+    )
+    scheduler.add_job(
+        lambda: job_offhours_prepare(screener, slack),
+        CronTrigger(day_of_week='mon-fri', hour=20, minute=30, timezone=KST),
+        id='afterhours_prepare',
+    )
+    # 08:55 DART 공시 캐시 프리워밍 (장 시작 직전 — 09:00 매수 지연 방지)
+    scheduler.add_job(
+        job_dart_prescan,
+        CronTrigger(day_of_week='mon-fri', hour=8, minute=55, timezone=KST),
+        id='dart_prescan',
+    )
     # 09:12 스크리닝 후보 AI 위원회 분석 (비용 제한)
     scheduler.add_job(
         job_ai_committee_candidates,
@@ -259,6 +378,11 @@ def run_scheduler(dry_run: bool = False, realtime_monitor: bool = True):
                 cfg.KELLY_MIN_TRADES)
     logger.info("  리스크: 트레이드당=%.1f%% | 시간스탑=%.1fh | MA60이탈=-15%%",
                 cfg.RISK_PER_TRADE_PCT, cfg.TIME_STOP_HOURS)
+    order_mode = f"동적({cfg.DYNAMIC_ORDER_MAX_PCT:.0f}%포트 클램핑 {cfg.DYNAMIC_ORDER_MIN_KRW//10000}만~{cfg.DYNAMIC_ORDER_MAX_KRW//10000}만원)" if cfg.ORDER_AMOUNT_MODE == 'dynamic' else f"고정 {cfg.ORDER_AMOUNT//10000}만원"
+    logger.info("  주문금액: %s | 지정가진입=%s | DART필터=%s",
+                order_mode,
+                f"O(할인{cfg.LIMIT_ENTRY_DISCOUNT_PCT:.1f}%)" if cfg.USE_LIMIT_ORDER_ENTRY else "X(시장가)",
+                f"O({cfg.DART_API_KEY[:8]}...)" if cfg.DART_API_KEY else "X(API키없음)")
     logger.info("  최대 종목: %d | 섹터당: %d | 유니버스: %s %d종목",
                 cfg.MAX_POSITIONS, cfg.MAX_SECTOR_STOCKS,
                 cfg.UNIVERSE_NAME, cfg.UNIVERSE_SIZE)
@@ -337,6 +461,21 @@ def run_scan_once() -> int:
             f"{c.get('atr'):,.0f}" if c.get("atr") else "N/A",
             c.get("score") or 0,
         )
+    return 0
+
+
+def run_offhours_prepare() -> int:
+    """주문 없이 다음 장 준비용 후보 watchlist 생성."""
+    cfg.validate()
+    _, screener, _, slack = build_components(dry_run=True)
+    candidates = job_offhours_prepare(screener, slack=None)
+    clock = build_market_clock()
+    logger.info(
+        "장외 준비 결과 | 현재=%s | 다음매수창=%s | 후보=%d종목",
+        clock["label"],
+        clock["next_buy_start"],
+        len(candidates),
+    )
     return 0
 
 
@@ -860,12 +999,15 @@ def run_status():
 
     state = build_dashboard_state()
     status = state["operational_status"]
+    quant = state.get("quant_maturity", {})
     kis = state["kis_diagnostics"]
     ai_policy = state["ai_cost_policy"]
     latest_ai = state.get("ai_decision")
 
     print("StockPredict Trading OS 운영 상태")
     print(f"- 진행률: {status['progress_pct']}%")
+    print(f"- 퀀트 코드 성숙도: {quant.get('code_maturity_pct', 0)}%")
+    print(f"- 실시간 운용 준비도: {quant.get('live_readiness_pct', 0)}%")
     print(f"- 현재 단계: {status['phase']}")
     print(f"- 운용 모드: {'모의투자 전용' if state['active_mode'] == 'paper' else '실전투자'}")
     print(f"- KIS 점검: {kis['last_error_hint']}")
@@ -884,6 +1026,21 @@ def run_status():
     for action in status["next_actions"]:
         print(f"  {action['priority']} [{action['area']}] {action['action']}")
     return 0
+
+
+def run_ops_diagnose(db_path: str | None = None, limit: int = 500, json_output: bool = False) -> int:
+    """최근 자동매매 이벤트를 바탕으로 매수 차단 지점을 진단."""
+    import json
+    from pathlib import Path
+
+    from scripts.ops_diagnose import DEFAULT_DB, build_report, print_report
+
+    report = build_report(Path(db_path) if db_path else DEFAULT_DB, limit)
+    if json_output:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print_report(report)
+    return 0 if report.get("ok") else 1
 
 
 def run_force_buy(ticker: str, amount: int = 1_000_000) -> int:
@@ -1023,6 +1180,10 @@ def main():
     parser.add_argument('--run-all', action='store_true', help='대시보드와 운영 스케줄러를 한 번에 실행')
     parser.add_argument('--paper-orders', action='store_true', help='--run-all에서 모의투자 주문을 실제로 전송')
     parser.add_argument('--status', action='store_true', help='현재 운영 상태와 다음 작업 출력')
+    parser.add_argument('--ops-diagnose', action='store_true', help='최근 이벤트 기준 자동매수 차단 지점 진단')
+    parser.add_argument('--ops-diagnose-json', action='store_true', help='--ops-diagnose 결과를 JSON으로 출력')
+    parser.add_argument('--ops-db', default=None, help='운영 진단에 사용할 trading_bot.sqlite3 경로')
+    parser.add_argument('--ops-limit', type=int, default=500, help='운영 진단에서 조회할 최근 이벤트 수')
     parser.add_argument('--dashboard-host', default='127.0.0.1', help='대시보드 서버 호스트')
     parser.add_argument('--dashboard-port', type=int, default=8080, help='대시보드 서버 포트')
     parser.add_argument('--stream', nargs='+', help='KIS WebSocket 실시간 수신 종목코드 목록')
@@ -1031,6 +1192,7 @@ def main():
     parser.add_argument('--ai-committee', metavar='TICKER', help='로컬 AI 투자위원회 분석 실행')
     parser.add_argument('--ai-candidates', action='store_true', help='최근 스크리닝 후보만 AI 위원회 분석')
     parser.add_argument('--scan-once', action='store_true', help='주문 없이 상위 유니버스 스크리닝만 1회 실행')
+    parser.add_argument('--offhours-prepare', action='store_true', help='장외에 주문 없이 다음 장 후보 watchlist 생성')
     parser.add_argument('--quant-optimize', action='store_true', help='갭다운 RSI 파라미터 백테스트 최적화 실행')
     parser.add_argument('--quant-walkforward', action='store_true', help='갭다운 RSI 워크포워드 검증 실행')
     parser.add_argument('--quant-start', default=None, help='퀀트 최적화 시작일 YYYY-MM-DD')
@@ -1058,6 +1220,8 @@ def main():
         logger.info("대시보드 생성 완료: %s", output.resolve())
     elif args.status:
         raise SystemExit(run_status())
+    elif args.ops_diagnose:
+        raise SystemExit(run_ops_diagnose(args.ops_db, args.ops_limit, args.ops_diagnose_json))
     elif args.run_all:
         run_all(
             host=args.dashboard_host,
@@ -1081,6 +1245,8 @@ def main():
         raise SystemExit(run_ai_committee(candidates_only=True))
     elif args.scan_once:
         raise SystemExit(run_scan_once())
+    elif args.offhours_prepare:
+        raise SystemExit(run_offhours_prepare())
     elif args.quant_optimize:
         raise SystemExit(run_quant_optimize(
             start=args.quant_start,

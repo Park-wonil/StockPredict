@@ -6,6 +6,7 @@ StockPredict 웹 서버 — 실시간 AI 투자 라운드테이블
 import os
 import json
 import queue
+import signal
 import socket
 import subprocess
 import sys
@@ -20,6 +21,13 @@ from dotenv import load_dotenv
 load_dotenv()
 
 app = Flask(__name__)
+
+# ── Execution Telemetry Dashboard ────────────────────────────────────────────
+try:
+    from src.execution.telemetry.dashboard import telemetry_bp
+    app.register_blueprint(telemetry_bp, url_prefix="/exec")
+except ImportError:
+    pass  # sqlalchemy 미설치 환경에서도 web_app은 동작
 _ops_process: subprocess.Popen | None = None
 _ops_url: str | None = None
 _ops_mode: str | None = None
@@ -67,9 +75,71 @@ def _is_port_open(host: str, port: int) -> bool:
         return sock.connect_ex((host, port)) == 0
 
 
+def _kill_port_listeners(port: int) -> list[int]:
+    proc = subprocess.run(
+        ["lsof", "-tiTCP:%d" % port, "-sTCP:LISTEN"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    pids: list[int] = []
+    for raw in proc.stdout.splitlines():
+        try:
+            pid = int(raw.strip())
+        except ValueError:
+            continue
+        if pid and pid != os.getpid():
+            pids.append(pid)
+
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            continue
+
+    deadline = time.time() + 2.0
+    remaining = set(pids)
+    while remaining and time.time() < deadline:
+        for pid in list(remaining):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                remaining.discard(pid)
+        if remaining:
+            time.sleep(0.1)
+
+    for pid in remaining:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+    return pids
+
+
+def ensure_fixed_local_port(host: str, port: int) -> None:
+    """Keep the user-facing local server on one fixed port."""
+    if host not in {"127.0.0.1", "localhost", "0.0.0.0"}:
+        return
+    if not _is_port_open("127.0.0.1" if host in {"localhost", "0.0.0.0"} else host, port):
+        return
+    killed = _kill_port_listeners(port)
+    if killed:
+        print(f"기존 로컬 서버 종료: port={port}, pids={killed}")
+    if _is_port_open("127.0.0.1" if host in {"localhost", "0.0.0.0"} else host, port):
+        raise RuntimeError(f"포트 {port}를 비울 수 없습니다.")
+
+
 def _trading_python(trading_dir: str) -> str:
     venv_python = os.path.join(trading_dir, ".venv", "bin", "python")
     return venv_python if os.path.exists(venv_python) else sys.executable
+
+
+def _internal_ops_port(preferred_port: int) -> int:
+    ui_port = int(os.getenv("PORT", "8080"))
+    if preferred_port != ui_port:
+        return preferred_port
+    return 8765 if ui_port != 8765 else 8766
 
 
 def start_ops_dashboard(
@@ -83,13 +153,26 @@ def start_ops_dashboard(
     global _ops_process, _ops_url, _ops_mode
 
     mode = "run-all-paper" if run_scheduler and paper_orders else "run-all-dry" if run_scheduler else "dashboard"
-    if _ops_url and _ops_process and _ops_process.poll() is None and _ops_mode == mode:
-        return _ops_url
+    if _ops_url and _ops_process and _ops_process.poll() is None:
+        if _ops_mode == mode:
+            return _ops_url
+        if _ops_mode in {"run-all-paper", "run-all-dry"} and mode == "dashboard":
+            return _ops_url
+        if _ops_mode == "run-all-paper" and mode == "run-all-dry":
+            return _ops_url
 
     if _is_port_open(host, preferred_port):
-        _ops_url = f"http://{host}:{preferred_port}"
-        _ops_mode = "external"
-        return _ops_url
+        killed = _kill_port_listeners(preferred_port)
+        if killed:
+            print(f"기존 자동매매 대시보드 종료: port={preferred_port}, pids={killed}")
+        for _ in range(20):
+            if not _is_port_open(host, preferred_port):
+                break
+            time.sleep(0.1)
+        if _is_port_open(host, preferred_port):
+            _ops_url = f"http://{host}:{preferred_port}"
+            _ops_mode = "external"
+            return _ops_url
 
     port = preferred_port
     trading_dir = os.path.join(os.path.dirname(__file__), "trading_bot")
@@ -142,6 +225,7 @@ SHELL_HTML = r"""<!DOCTYPE html>
 <title>StockPredict — 통합 투자 콘솔</title>
 <style>
 :root {
+  color-scheme: dark;
   --bg: #050d1a;
   --surface: #0d1829;
   --surface2: #111f33;
@@ -152,6 +236,19 @@ SHELL_HTML = r"""<!DOCTYPE html>
   --green: #10b981;
   --red: #ef4444;
   --amber: #f59e0b;
+}
+body[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f5f7fb;
+  --surface: #ffffff;
+  --surface2: #f8fafc;
+  --border: #d9e3f0;
+  --text: #172033;
+  --muted: #64748b;
+  --blue: #2563eb;
+  --green: #059669;
+  --red: #dc2626;
+  --amber: #d97706;
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { height: 100%; }
@@ -178,6 +275,10 @@ body {
   position: sticky;
   top: 0;
   z-index: 200;
+}
+body[data-theme="light"] .topbar {
+  background: rgba(255,255,255,.88);
+  box-shadow: 0 1px 0 rgba(15,23,42,.04);
 }
 
 /* ── Brand ── */
@@ -210,6 +311,7 @@ body {
   color: #fff;
   letter-spacing: -0.3px;
 }
+body[data-theme="light"] .brand-text { color: var(--text); }
 
 /* ── Tab nav ── */
 .tab-nav {
@@ -221,6 +323,7 @@ body {
   border-radius: 10px;
   padding: 4px;
 }
+body[data-theme="light"] .tab-nav { background: rgba(15,23,42,.035); }
 .tab-btn {
   position: relative;
   border: none;
@@ -238,7 +341,7 @@ body {
 }
 .tab-btn:hover {
   color: var(--text);
-  background: rgba(255,255,255,0.06);
+  background: rgba(59,130,246,.08);
 }
 .tab-btn.active {
   background: var(--blue);
@@ -266,6 +369,22 @@ body {
   color: var(--muted);
   white-space: nowrap;
 }
+body[data-theme="light"] .status-chip { background: rgba(255,255,255,.72); }
+
+.theme-toggle {
+  border: 1px solid var(--border);
+  background: var(--surface2);
+  color: var(--text);
+  border-radius: 999px;
+  padding: 6px 11px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all .2s ease;
+}
+.theme-toggle:hover { border-color: var(--blue); background: rgba(59,130,246,.10); }
 .status-chip .dot {
   width: 6px;
   height: 6px;
@@ -290,6 +409,7 @@ iframe { width: 100%; border: 0; display: block; }
 .ops-layout { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .ops-layout iframe { flex: 1; min-height: 0; }
 .log-panel { height: 220px; min-height: 220px; background: #020810; border-top: 1px solid var(--border); display: flex; flex-direction: column; transition: height .2s ease; }
+body[data-theme="light"] .log-panel { background: #f8fafc; }
 .log-panel.collapsed { height: 32px; min-height: 32px; }
 .log-panel-bar { display: flex; align-items: center; justify-content: space-between; padding: 0 12px; height: 32px; flex-shrink: 0; border-bottom: 1px solid rgba(30,58,95,.6); }
 .log-panel-bar span { font-size: 10px; font-weight: 700; color: var(--muted); letter-spacing: .8px; text-transform: uppercase; }
@@ -311,11 +431,12 @@ iframe { width: 100%; border: 0; display: block; }
   .brand-mark { width: 32px; height: 32px; font-size: 12px; }
   .brand { margin-right: 12px; }
   .tab-btn { padding: 6px 12px; font-size: 12px; }
+  .theme-toggle { padding: 6px 9px; font-size: 11px; }
   .topbar-status { display: none; }
 }
 </style>
 </head>
-<body>
+<body data-theme="light">
 <div class="shell">
   <header class="topbar">
     <div class="brand">
@@ -326,6 +447,7 @@ iframe { width: 100%; border: 0; display: block; }
       <button class="tab-btn active" data-target="roundtable">AI 라운드테이블</button>
       <button class="tab-btn" data-target="ops">자동매매 대시보드</button>
     </nav>
+    <button class="theme-toggle" type="button" onclick="toggleTheme()" aria-label="라이트/다크 모드 전환">라이트 모드</button>
     <div class="topbar-status">
       <div id="chip-balance" class="status-chip" title="예수금">
         <span class="dot"></span>
@@ -358,6 +480,24 @@ iframe { width: 100%; border: 0; display: block; }
   </main>
 </div>
 <script>
+function applyTheme(theme) {
+  const next = theme === 'dark' ? 'dark' : 'light';
+  document.body.dataset.theme = next;
+  document.querySelectorAll('.theme-toggle').forEach(btn => {
+    btn.textContent = next === 'dark' ? '다크 모드' : '라이트 모드';
+  });
+  document.querySelectorAll('iframe').forEach(frame => {
+    try { frame.contentWindow.postMessage({ type: 'stockpredict-theme', theme: next }, '*'); } catch (_) {}
+  });
+}
+function toggleTheme() {
+  const current = document.body.dataset.theme === 'dark' ? 'dark' : 'light';
+  const next = current === 'dark' ? 'light' : 'dark';
+  localStorage.setItem('stockpredict-theme', next);
+  applyTheme(next);
+}
+applyTheme(localStorage.getItem('stockpredict-theme') || 'light');
+
 // ── 탭 전환 ───────────────────────────────────────────────────────────
 document.querySelectorAll('.tab-btn').forEach(btn => {
   btn.addEventListener('click', () => {
@@ -467,6 +607,7 @@ HTML = r"""<!DOCTYPE html>
    DESIGN TOKENS
 ════════════════════════════════════════════════════════════════ */
 :root {
+  color-scheme: dark;
   --bg:        #050d1a;
   --surface:   #0d1829;
   --surface2:  #111f33;
@@ -494,6 +635,31 @@ HTML = r"""<!DOCTYPE html>
   --radius-lg:  16px;
   --shadow-card: 0 1px 3px rgba(0,0,0,.4), 0 8px 24px rgba(0,0,0,.2);
   --transition:  all 0.2s ease;
+}
+
+body[data-theme="light"] {
+  color-scheme: light;
+  --bg:        #f5f7fb;
+  --surface:   #ffffff;
+  --surface2:  #f8fafc;
+  --surface3:  #eef4ff;
+  --border:    #d9e3f0;
+  --border2:   #b9cbe3;
+  --text:      #172033;
+  --text2:     #334155;
+  --muted:     #64748b;
+  --muted2:    #94a3b8;
+  --blue:      #2563eb;
+  --blue-dim:  rgba(37,99,235,.10);
+  --blue-glow: rgba(37,99,235,.20);
+  --green:     #059669;
+  --green-dim: rgba(5,150,105,.10);
+  --red:       #dc2626;
+  --red-dim:   rgba(220,38,38,.10);
+  --amber:     #d97706;
+  --amber-dim: rgba(217,119,6,.12);
+  --purple:    #7c3aed;
+  --shadow-card: 0 1px 2px rgba(15,23,42,.05), 0 12px 28px rgba(15,23,42,.08);
 }
 
 /* ════════════════════════════════════════════════════════════════
@@ -590,6 +756,10 @@ body {
   animation: hero-gradient 12s ease infinite;
   z-index: 0;
 }
+body[data-theme="light"] .hero-viewport::before {
+  background: linear-gradient(135deg, #f8fafc 0%, #eef6ff 46%, #f7fbf5 100%);
+  animation: none;
+}
 
 /* Grid lines decoration */
 .hero-viewport::after {
@@ -602,6 +772,11 @@ body {
   background-size: 40px 40px;
   mask-image: radial-gradient(ellipse 80% 60% at 50% 50%, black 30%, transparent 100%);
   z-index: 0;
+}
+body[data-theme="light"] .hero-viewport::after {
+  background-image:
+    linear-gradient(rgba(37,99,235,.055) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(37,99,235,.055) 1px, transparent 1px);
 }
 
 .hero-left,
@@ -649,6 +824,7 @@ body {
   color: #fff;
   letter-spacing: -0.3px;
 }
+body[data-theme="light"] .nav-brand-name { color: var(--text); }
 .nav-brand-tag {
   font-size: 11px;
   color: var(--muted);
@@ -671,6 +847,7 @@ body {
   font-size: 12px;
   font-weight: 600;
 }
+body[data-theme="light"] .nav-pill { background: rgba(255,255,255,.72); }
 .nav-pill.active {
   border-color: rgba(16,185,129,.4);
   background: rgba(16,185,129,.08);
@@ -692,6 +869,7 @@ body {
   margin-bottom: 24px;
   letter-spacing: 0.3px;
 }
+body[data-theme="light"] .hero-badge { color: var(--blue); }
 .hero-badge::before {
   content: '';
   width: 6px;
@@ -711,6 +889,7 @@ body {
   letter-spacing: -1.5px;
   margin-bottom: 20px;
 }
+body[data-theme="light"] .hero-title { color: var(--text); }
 .hero-title .accent {
   background: linear-gradient(135deg, #60a5fa, #a78bfa);
   -webkit-background-clip: text;
@@ -755,6 +934,7 @@ body {
   min-width: 0;
   letter-spacing: 0.5px;
 }
+body[data-theme="light"] .ticker-input { color: var(--text); }
 .ticker-input::placeholder { color: var(--muted2); font-weight: 400; letter-spacing: 0; }
 .ticker-input:focus {
   border-color: var(--blue);
@@ -814,7 +994,7 @@ body {
 }
 .chip:hover {
   border-color: var(--blue);
-  color: #fff;
+  color: var(--text);
   background: var(--blue-dim);
   transform: translateY(-1px);
 }
@@ -856,6 +1036,7 @@ body {
   color: #fff;
   margin-bottom: 5px;
 }
+body[data-theme="light"] .feature-title { color: var(--text); }
 .feature-desc {
   font-size: 12px;
   color: var(--muted);
@@ -897,6 +1078,7 @@ body {
   align-items: center;
   gap: 8px;
 }
+body[data-theme="light"] .kospi-title { color: var(--text); }
 .kospi-title::before {
   content: '';
   width: 8px;
@@ -1023,6 +1205,7 @@ body {
   margin-bottom: 8px;
   letter-spacing: -0.5px;
 }
+body[data-theme="light"] .section-title { color: var(--text); }
 .section-sub {
   font-size: 14px;
   color: var(--muted);
@@ -1079,6 +1262,7 @@ body {
   color: #fff;
   margin-bottom: 8px;
 }
+body[data-theme="light"] .wf-title { color: var(--text); }
 .wf-desc {
   font-size: 12px;
   color: var(--muted);
@@ -1107,7 +1291,7 @@ body {
 .agent-preview-card:hover {
   border-color: var(--border2);
   transform: translateY(-3px);
-  box-shadow: 0 4px 12px rgba(0,0,0,.4), 0 16px 40px rgba(0,0,0,.2);
+  box-shadow: var(--shadow-card), 0 16px 36px rgba(15,23,42,.08);
 }
 .agent-avatar-circle {
   width: 48px;
@@ -1126,6 +1310,7 @@ body {
   color: #fff;
   margin-bottom: 4px;
 }
+body[data-theme="light"] .agent-info-name { color: var(--text); }
 .agent-info-role {
   font-size: 11px;
   color: var(--muted);
@@ -1162,6 +1347,7 @@ body {
   color: #fff;
   margin-bottom: 8px;
 }
+body[data-theme="light"] .fsc-title { color: var(--text); }
 .fsc-desc {
   font-size: 12px;
   color: var(--muted);
@@ -1193,6 +1379,10 @@ body {
   align-items: center;
   gap: 16px;
 }
+body[data-theme="light"] .rt-header {
+  background: rgba(255,255,255,.88);
+  box-shadow: 0 1px 0 rgba(15,23,42,.04);
+}
 .rt-back-btn {
   display: flex;
   align-items: center;
@@ -1211,7 +1401,7 @@ body {
 }
 .rt-back-btn:hover {
   border-color: var(--blue);
-  color: #fff;
+  color: var(--text);
   background: var(--blue-dim);
 }
 .rt-header-center {
@@ -1227,6 +1417,7 @@ body {
   text-overflow: ellipsis;
   letter-spacing: -0.3px;
 }
+body[data-theme="light"] .rt-company-name { color: var(--text); }
 .rt-company-sub {
   font-size: 12px;
   color: var(--muted);
@@ -1296,6 +1487,7 @@ body {
   color: #fff;
   font-variant-numeric: tabular-nums;
 }
+body[data-theme="light"] .metric-value { color: var(--text); }
 .metric-change {
   font-size: 12px;
   font-weight: 700;
@@ -1328,7 +1520,7 @@ body {
 .spinner {
   width: 16px;
   height: 16px;
-  border: 2px solid rgba(255,255,255,.15);
+  border: 2px solid rgba(148,163,184,.30);
   border-top-color: var(--blue);
   border-radius: 50%;
   animation: spin 0.75s linear infinite;
@@ -1373,7 +1565,7 @@ body {
   align-items: center;
   gap: 10px;
   padding: 11px 14px;
-  border-bottom: 1px solid rgba(30,58,95,.5);
+  border-bottom: 1px solid var(--border);
   cursor: pointer;
   transition: var(--transition);
 }
@@ -1389,7 +1581,7 @@ body {
   justify-content: center;
   font-size: 15px;
   flex-shrink: 0;
-  border: 1.5px solid rgba(255,255,255,.1);
+  border: 1.5px solid var(--border);
 }
 .p-info { flex: 1; min-width: 0; }
 .p-name {
@@ -1444,7 +1636,7 @@ body {
 }
 .msg-card:hover {
   border-color: var(--border2);
-  box-shadow: 0 2px 8px rgba(0,0,0,.4), 0 12px 32px rgba(0,0,0,.25);
+  box-shadow: var(--shadow-card), 0 16px 36px rgba(15,23,42,.08);
 }
 
 .msg-header {
@@ -1463,7 +1655,7 @@ body {
   justify-content: center;
   font-size: 20px;
   flex-shrink: 0;
-  border: 2px solid rgba(255,255,255,.1);
+  border: 2px solid var(--border);
 }
 .msg-meta { flex: 1; min-width: 0; }
 .msg-name {
@@ -1472,6 +1664,7 @@ body {
   color: #fff;
   margin-bottom: 2px;
 }
+body[data-theme="light"] .msg-name { color: var(--text); }
 .msg-role {
   font-size: 11px;
   color: var(--muted);
@@ -1501,6 +1694,7 @@ body {
   margin: 16px 0 8px;
   letter-spacing: -0.3px;
 }
+body[data-theme="light"] .msg-body h3 { color: var(--text); }
 .msg-body h3:first-child { margin-top: 0; }
 .msg-body h4 {
   font-size: 13px;
@@ -1521,6 +1715,7 @@ body {
   font-family: ui-monospace, monospace;
   border: 1px solid var(--border);
 }
+body[data-theme="light"] .msg-body code { color: #1d4ed8; }
 
 /* Typing cursor */
 .cursor {
@@ -1566,6 +1761,7 @@ body {
   color: #34d399;
   margin-bottom: 4px;
 }
+body[data-theme="light"] .done-banner-title { color: #047857; }
 .done-banner-sub {
   font-size: 13px;
   color: var(--muted);
@@ -1634,7 +1830,9 @@ body {
   .rt-body { padding: 16px 16px 48px; }
   .metrics-strip { padding: 0 16px; }
   .rt-live-badge { display: none; }
-  .nav-pills { display: none; }
+  .nav-pills { display: flex; }
+  .nav-pill { display: none; }
+  .nav-pills .theme-toggle { display: inline-flex; }
 }
 
 @media (max-width: 480px) {
@@ -1644,7 +1842,7 @@ body {
 }
 </style>
 </head>
-<body>
+<body data-theme="light">
 
 <!-- ════ LANDING ════ -->
 <div id="landing">
@@ -1662,6 +1860,7 @@ body {
         <div class="nav-pill active">모의투자 우선</div>
         <div class="nav-pill">KIS 연동</div>
         <div class="nav-pill">리스크 게이트</div>
+        <button class="theme-toggle" type="button" onclick="toggleTheme()" aria-label="라이트/다크 모드 전환">라이트 모드</button>
       </div>
     </nav>
 
@@ -1880,6 +2079,7 @@ body {
       <div class="rt-live-dot"></div>
       LIVE
     </div>
+    <button class="theme-toggle" type="button" onclick="toggleTheme()" aria-label="라이트/다크 모드 전환">라이트 모드</button>
   </header>
 
   <!-- Metrics strip -->
@@ -1916,6 +2116,26 @@ body {
 </div>
 
 <script>
+function applyTheme(theme) {
+  const next = theme === 'dark' ? 'dark' : 'light';
+  document.body.dataset.theme = next;
+  document.querySelectorAll('.theme-toggle').forEach(btn => {
+    btn.textContent = next === 'dark' ? '다크 모드' : '라이트 모드';
+  });
+}
+function toggleTheme() {
+  const current = document.body.dataset.theme === 'dark' ? 'dark' : 'light';
+  const next = current === 'dark' ? 'light' : 'dark';
+  localStorage.setItem('stockpredict-theme', next);
+  applyTheme(next);
+}
+applyTheme(localStorage.getItem('stockpredict-theme') || 'light');
+
+window.addEventListener('message', event => {
+  const data = event.data || {};
+  if (data.type === 'stockpredict-theme') applyTheme(data.theme);
+});
+
 // ════════════════════════════════════════════════════════════════
 // STATE
 // ════════════════════════════════════════════════════════════════
@@ -2276,13 +2496,13 @@ function mdToHtml(text) {
 
 @app.route('/')
 def index():
-    ops_url = start_ops_dashboard(
+    start_ops_dashboard(
         host=os.getenv("OPS_DASHBOARD_HOST", "127.0.0.1"),
-        preferred_port=int(os.getenv("OPS_DASHBOARD_PORT", "8765")),
+        preferred_port=_internal_ops_port(int(os.getenv("OPS_DASHBOARD_PORT", "8765"))),
         run_scheduler=os.getenv("OPS_RUN_ALL", "false").lower() == "true",
         paper_orders=os.getenv("OPS_PAPER_ORDERS", "false").lower() == "true",
     )
-    return SHELL_HTML.replace("__OPS_URL__", ops_url), 200, {'Content-Type': 'text/html; charset=utf-8'}
+    return SHELL_HTML.replace("__OPS_URL__", "/ops"), 200, {'Content-Type': 'text/html; charset=utf-8'}
 
 
 @app.route('/roundtable')
@@ -2294,7 +2514,7 @@ def roundtable():
 def ops_dashboard():
     ops_url = start_ops_dashboard(
         host=os.getenv("OPS_DASHBOARD_HOST", "127.0.0.1"),
-        preferred_port=int(os.getenv("OPS_DASHBOARD_PORT", "8765")),
+        preferred_port=_internal_ops_port(int(os.getenv("OPS_DASHBOARD_PORT", "8765"))),
         run_scheduler=os.getenv("OPS_RUN_ALL", "false").lower() == "true",
         paper_orders=os.getenv("OPS_PAPER_ORDERS", "false").lower() == "true",
     )
@@ -2305,11 +2525,22 @@ def ops_dashboard():
 def ops_state():
     ops_url = start_ops_dashboard(
         host=os.getenv("OPS_DASHBOARD_HOST", "127.0.0.1"),
-        preferred_port=int(os.getenv("OPS_DASHBOARD_PORT", "8765")),
+        preferred_port=_internal_ops_port(int(os.getenv("OPS_DASHBOARD_PORT", "8765"))),
         run_scheduler=os.getenv("OPS_RUN_ALL", "false").lower() == "true",
         paper_orders=os.getenv("OPS_PAPER_ORDERS", "false").lower() == "true",
     )
     return _proxy_get(f"{ops_url}/api/state")
+
+
+@app.route('/api/positions')
+def ops_positions():
+    ops_url = start_ops_dashboard(
+        host=os.getenv("OPS_DASHBOARD_HOST", "127.0.0.1"),
+        preferred_port=_internal_ops_port(int(os.getenv("OPS_DASHBOARD_PORT", "8765"))),
+        run_scheduler=os.getenv("OPS_RUN_ALL", "false").lower() == "true",
+        paper_orders=os.getenv("OPS_PAPER_ORDERS", "false").lower() == "true",
+    )
+    return _proxy_get(f"{ops_url}/api/positions")
 
 
 @app.route('/api/kospi-top30')
@@ -2464,7 +2695,7 @@ def _put(q: queue.Queue, type_: str, **kwargs):
 
 def _proxy_get(url: str):
     try:
-        with urllib.request.urlopen(url, timeout=5) as resp:
+        with urllib.request.urlopen(url, timeout=20) as resp:
             body = resp.read()
             content_type = resp.headers.get("Content-Type", "text/html; charset=utf-8")
             return Response(body, status=resp.status, content_type=content_type)
@@ -2684,9 +2915,9 @@ def _demo_narrative(agent_id: str, ticker: str, company_name: str, metrics: dict
 if __name__ == '__main__':
     host = os.getenv('HOST', '127.0.0.1')
     port = int(os.getenv('PORT', 8080))
-    ops_url = start_ops_dashboard(
+    start_ops_dashboard(
         host=os.getenv("OPS_DASHBOARD_HOST", "127.0.0.1"),
-        preferred_port=int(os.getenv("OPS_DASHBOARD_PORT", "8765")),
+        preferred_port=_internal_ops_port(int(os.getenv("OPS_DASHBOARD_PORT", "8765"))),
         run_scheduler=os.getenv("OPS_RUN_ALL", "false").lower() == "true",
         paper_orders=os.getenv("OPS_PAPER_ORDERS", "false").lower() == "true",
     )
@@ -2694,7 +2925,8 @@ if __name__ == '__main__':
     print('═' * 52)
     print('  StockPredict — 통합 웹 서버')
     print(f'  통합 UI: http://localhost:{port}')
-    print(f'  자동매매 대시보드: {ops_url}')
+    print(f'  자동매매 대시보드: http://localhost:{port}/ops')
     print('═' * 52)
     print()
+    ensure_fixed_local_port(host, port)
     app.run(debug=False, threaded=True, host=host, port=port)

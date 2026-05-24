@@ -45,6 +45,54 @@ class ApprovalResult:
     evaluated_at: str
 
 
+def compute_production_readiness_pct(summary: WalkForwardSummary) -> float:
+    """
+    Walk-forward 결과를 0~100점 실전 투입 준비도 점수로 환산.
+
+    배점:
+      강건성         30pt  robustness_score × 30
+      MDD            25pt  max(0, 25 × (1 - mdd / 15))
+      거래 표본      20pt  min(20, trades / 100 × 20)
+      파라미터 안정  15pt  param_stability_pct × 15
+      학습/검증 상관 10pt  max(0, corr × 10)
+    """
+    if summary.windows == 0:
+        return 0.0
+    score = min(30.0, summary.robustness_score * 30.0)
+    score += max(0.0, 25.0 * (1.0 - summary.avg_test_mdd_pct / 15.0))
+    score += min(20.0, summary.total_test_trades / 100.0 * 20.0)
+    score += min(15.0, summary.param_stability_pct * 15.0)
+    score += max(0.0, min(10.0, summary.train_test_correlation * 10.0))
+    return round(score, 1)
+
+
+def compute_validation_grade(result: ApprovalResult) -> str:
+    """
+    승인 결과 + 준비도 점수로 A/B/C/D/F 등급 산정.
+
+      A: APPROVED + 준비도 >= 80점
+      B: APPROVED + 준비도 >= 60점
+      C: APPROVED (준비도 < 60) 또는 REJECTED 사유 1개
+      D: REJECTED 사유 2개
+      F: REJECTED 사유 3개 이상 또는 윈도우 0
+    """
+    if result.summary.windows == 0:
+        return "F"
+    readiness = compute_production_readiness_pct(result.summary)
+    n = len(result.rejection_reasons)
+    if result.approval_status == "APPROVED":
+        if readiness >= 80.0:
+            return "A"
+        if readiness >= 60.0:
+            return "B"
+        return "C"
+    if n <= 1:
+        return "C"
+    if n == 2:
+        return "D"
+    return "F"
+
+
 def evaluate_approval(
     summary: WalkForwardSummary,
     strategy_name: str,
@@ -57,7 +105,9 @@ def evaluate_approval(
     reasons: list[str] = []
 
     if summary.windows == 0:
-        reasons.append("워크포워드 윈도우 0개 — 검증 불가")
+        reasons.append(
+            "워크포워드 윈도우 0개 — 검증 데이터 부족으로 통계적 평가 불가"
+        )
         return ApprovalResult(
             strategy_name=strategy_name,
             approval_status="REJECTED",
@@ -70,32 +120,37 @@ def evaluate_approval(
 
     if summary.robustness_score < crit["robustness_score_min"]:
         reasons.append(
-            f"강건성 부족: {summary.robustness_score:.0%} "
-            f"(기준 {crit['robustness_score_min']:.0%})"
+            f"시장 국면별 강건성 부족: 수익 윈도우 {summary.robustness_score:.0%} "
+            f"(기준 {crit['robustness_score_min']:.0%}) — "
+            "시장 환경에 따른 전략 성과 편차 과다, 특정 국면에 과의존 가능성"
         )
 
     if summary.total_test_trades < crit["total_test_trades_min"]:
         reasons.append(
-            f"검증 거래 부족: {summary.total_test_trades}건 "
-            f"(기준 {crit['total_test_trades_min']}건)"
+            f"표본 부족으로 통계적 유의성 미달: 검증 구간 거래 {summary.total_test_trades}건 "
+            f"(기준 {crit['total_test_trades_min']}건) — "
+            "신뢰구간이 과도하게 넓어 파라미터 추정 신뢰성 저하"
         )
 
     if summary.avg_test_mdd_pct > crit["avg_test_mdd_pct_max"]:
         reasons.append(
-            f"평균 MDD 초과: {summary.avg_test_mdd_pct:.2f}% "
-            f"(기준 {crit['avg_test_mdd_pct_max']:.1f}%)"
+            f"자본 보존 기준 미달: 평균 MDD {summary.avg_test_mdd_pct:.2f}% "
+            f"(기준 {crit['avg_test_mdd_pct_max']:.1f}%) — "
+            "복리 자산 성장에 치명적인 연속 손실 구간 과다"
         )
 
     if summary.train_test_correlation < crit["train_test_correlation_min"]:
         reasons.append(
-            f"과최적화 의심: 학습/검증 상관계수 {summary.train_test_correlation:.3f} "
-            f"(기준 >= {crit['train_test_correlation_min']:.1f})"
+            f"과최적화 가능성 높음: 학습/검증 상관계수 {summary.train_test_correlation:.3f} "
+            f"(기준 >= {crit['train_test_correlation_min']:.1f}) — "
+            "학습 구간 최적화가 검증 구간 수익에 역방향 연관, 실전 성과 저하 우려"
         )
 
     if summary.param_stability_pct < crit["param_stability_pct_min"]:
         reasons.append(
-            f"파라미터 불안정: {summary.param_stability_pct:.0%} "
-            f"(기준 {crit['param_stability_pct_min']:.0%})"
+            f"파라미터 선택 불안정: 최우수 파라미터 선택 빈도 {summary.param_stability_pct:.0%} "
+            f"(기준 {crit['param_stability_pct_min']:.0%}) — "
+            "전략 파라미터가 시장 국면마다 달라져 일관된 운용 어려움"
         )
 
     status = "APPROVED" if not reasons else "REJECTED"

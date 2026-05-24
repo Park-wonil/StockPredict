@@ -22,7 +22,12 @@ from src.risk import (
     RiskEngine,
     TradeRequest,
 )
-from src.trading import StrategyEngine, detect_regime
+from src.trading import (
+    StrategyEngine,
+    build_trade_decision_packet,
+    detect_regime,
+    evaluate_candidate_data_quality,
+)
 from src.strategy.indicators import (
     build_rsi_series,
     build_rsi_series_from_bars,
@@ -290,15 +295,29 @@ class Trader:
                 self._record_buy_skip(candidate, "strategy_no_signal", {"rsi": round(rsi, 2), "signal_score": signal_score})
                 continue
 
-            if rsi > sig.indicators.get("rsi_threshold", cfg.RSI_BUY_THRESHOLD):
-                logger.info("[%s] RSI=%.1f > %.1f (레짐=%s) → 패스",
-                            ticker, rsi, sig.indicators["rsi_threshold"], sig.regime)
+            # ── 신호 품질 기반 RSI 임계값 유연 조정 ─────────────────────────
+            # 고품질 갭다운(signal_score ≥ RSI_HIGH_SCORE_MIN)은 RSI 기준을 소폭 완화.
+            # 단순 공식이 아니라 "확신도가 높으면 조금 더 용인"하는 실전 판단을 반영.
+            base_rsi_threshold = sig.indicators.get("rsi_threshold", cfg.RSI_BUY_THRESHOLD)
+            if cfg.RSI_FLEXIBLE_THRESHOLD and signal_score >= cfg.RSI_HIGH_SCORE_MIN:
+                rsi_threshold = base_rsi_threshold + cfg.RSI_HIGH_SCORE_BONUS
+            else:
+                rsi_threshold = base_rsi_threshold
+
+            if rsi > rsi_threshold:
+                logger.info(
+                    "[%s] RSI=%.1f > %.1f (레짐=%s 기준%.1f+보너스%.1f) → 패스",
+                    ticker, rsi, rsi_threshold, sig.regime,
+                    base_rsi_threshold, rsi_threshold - base_rsi_threshold,
+                )
                 self._record_buy_skip(
                     candidate,
                     "rsi_above_threshold",
                     {
                         "rsi": round(rsi, 2),
-                        "threshold": sig.indicators.get("rsi_threshold", cfg.RSI_BUY_THRESHOLD),
+                        "threshold": rsi_threshold,
+                        "base_threshold": base_rsi_threshold,
+                        "signal_score": signal_score,
                         "regime": sig.regime,
                     },
                 )
@@ -338,20 +357,109 @@ class Trader:
                 self._record_buy_skip(candidate, "invalid_current_price", {"current_price": current_price}, severity="WARN")
                 continue
 
-            # ── 장중 추가 하락 필터 (갭다운 지속 종목 제외) ──────────────────
-            open_price_c = float(candidate.get('open', 0))
-            if open_price_c > 0 and current_price < open_price_c * 0.985:
-                intra_drop = (current_price / open_price_c - 1) * 100
-                logger.info(
-                    "[%s] 시초가 대비 추가 하락 %.1f%% — 갭다운 지속 패스",
-                    ticker, intra_drop,
-                )
-                self._record_buy_skip(
+            data_quality = None
+            if cfg.USE_DATA_QUALITY_GUARD:
+                data_quality = evaluate_candidate_data_quality(
                     candidate,
-                    "intraday_drop_after_gap",
-                    {"current_price": current_price, "open": open_price_c, "intra_drop_pct": round(intra_drop, 3)},
+                    current_price=current_price,
+                    now=datetime.now(),
+                    max_age_minutes=cfg.DATA_MAX_STALENESS_MIN,
+                    min_trading_value_krw=cfg.DATA_MIN_TRADING_VALUE_KRW,
                 )
-                continue
+                self.events.append(
+                    "data_quality",
+                    "trader.evaluate_and_buy",
+                    {"ticker": ticker, "name": name, **data_quality.as_dict()},
+                    severity="INFO" if data_quality.is_tradeable else "WARN",
+                )
+                if not data_quality.is_tradeable:
+                    logger.warning(
+                        "[%s] 데이터 품질 차단 | %s",
+                        ticker,
+                        " / ".join(data_quality.blockers),
+                    )
+                    self._record_buy_skip(
+                        candidate,
+                        "data_quality_blocked",
+                        data_quality.as_dict(),
+                        severity="WARN",
+                    )
+                    continue
+
+            # ── 장중 가격 흐름 분석 (낙하도 vs 회복 모멘텀) ─────────────────
+            # 실전 판단: 갭다운 후 시초가 대비 '아직도 떨어지는 중'이면 매수 보류.
+            # '조금이라도 회복 중'이면 신호 점수를 보너스로 높인다.
+            # 고정 공식이 아니라 "지금 방향"을 보는 것.
+            open_price_c = float(candidate.get('open', 0))
+            if open_price_c > 0:
+                intra_chg_pct = (current_price / open_price_c - 1) * 100
+                if intra_chg_pct < -1.5:
+                    # 시초가 대비 1.5% 초과 하락 중 → 매도 압력 지속, 패스
+                    logger.info(
+                        "[%s] 장중 추가 하락 %.1f%% (시초가 대비) — 패닉 셀 지속, 패스",
+                        ticker, intra_chg_pct,
+                    )
+                    self._record_buy_skip(
+                        candidate,
+                        "intraday_drop_after_gap",
+                        {"current_price": current_price, "open": open_price_c,
+                         "intra_chg_pct": round(intra_chg_pct, 3)},
+                    )
+                    continue
+                elif intra_chg_pct >= 0.3:
+                    # 시초가 대비 0.3% 이상 회복 중 → 매도 압력 소진 신호, 점수 보너스
+                    recovery_bonus = min(10, int(intra_chg_pct * 4))
+                    signal_score = min(100, signal_score + recovery_bonus)
+                    logger.info(
+                        "[%s] 장중 회복 +%.1f%% — 회복 모멘텀 보너스 +%d → 신호=%d",
+                        ticker, intra_chg_pct, recovery_bonus, signal_score,
+                    )
+
+            # ── DART 공시 위험 필터 ───────────────────────────────────────────
+            if cfg.DART_FILTER_ENABLED:
+                try:
+                    from src.market.dart_filter import check_dart_risk
+                    dart = check_dart_risk(ticker, cfg.DART_API_KEY, cfg.DART_LOOKBACK_DAYS)
+                    self.events.append(
+                        "dart_filter",
+                        "trader.evaluate_and_buy",
+                        {"ticker": ticker, "name": name, "risk_level": dart.risk_level,
+                         "message": dart.message, "block_keywords": dart.block_keywords,
+                         "caution_keywords": dart.caution_keywords},
+                        severity="INFO" if dart.is_tradeable else "WARN",
+                    )
+                    if not dart.is_tradeable:
+                        logger.warning(
+                            "[%s] DART 매수 차단 | %s", ticker, dart.message,
+                        )
+                        self._record_buy_skip(
+                            candidate, "dart_block",
+                            {"risk_level": dart.risk_level, "keywords": dart.block_keywords,
+                             "message": dart.message},
+                            severity="WARN",
+                        )
+                        if self.slack and dart.block_keywords:
+                            self.slack.send(
+                                f"🚫 *DART 매수 차단* | {name}({ticker})\n"
+                                f"{dart.message}"
+                            )
+                        continue
+                    if dart.risk_level == 'CAUTION':
+                        penalty = dart.signal_penalty
+                        signal_score = max(0, signal_score - penalty)
+                        logger.info(
+                            "[%s] DART 주의 패널티 -%d → 조정신호=%d | %s",
+                            ticker, penalty, signal_score, dart.message,
+                        )
+                        if signal_score < cfg.MIN_SIGNAL_SCORE:
+                            self._record_buy_skip(
+                                candidate, "dart_caution_penalty",
+                                {"adjusted_score": signal_score, "penalty": penalty,
+                                 "message": dart.message},
+                            )
+                            continue
+                except Exception as _dart_err:
+                    logger.debug("[%s] DART 필터 실패 — 스킵: %s", ticker, _dart_err)
 
             # ── 포트폴리오 가치 (ATR 리스크 예산 + Kelly 공통 사용) ───────────
             try:
@@ -360,21 +468,85 @@ class Trader:
             except Exception:
                 portfolio_value = cfg.ORDER_AMOUNT * cfg.MAX_POSITIONS
 
+            # ── 동적 주문 금액 계산 ───────────────────────────────────────────
+            # 'dynamic' 모드: 포트폴리오 가치의 % 기반, min/max 클램핑
+            # 'fixed' 모드: 환경변수 ORDER_AMOUNT 고정값
+            if cfg.ORDER_AMOUNT_MODE == 'dynamic':
+                max_order_krw = max(
+                    cfg.DYNAMIC_ORDER_MIN_KRW,
+                    min(
+                        int(portfolio_value * cfg.DYNAMIC_ORDER_MAX_PCT / 100),
+                        cfg.DYNAMIC_ORDER_MAX_KRW,
+                    ),
+                )
+            else:
+                max_order_krw = cfg.ORDER_AMOUNT
+
+            # ── 성과 피드백 사이징 (DB 전체 이력 + 변동성 + 드로우다운 + 일중PnL) ──
+            # 최근 성과가 좋으면 금액 상향, 나쁘면 하향. 자동 판단.
+            try:
+                from src.market.performance_sizer import compute_sizing_decision
+                _closed_all = [p for p in self.positions if p.exit_price is not None]
+                _today_pnl = self._today_pnl_krw()
+                _today_pnl_pct = (_today_pnl / portfolio_value * 100) if portfolio_value > 0 else 0.0
+                _peak = None
+                if db is not None:
+                    try:
+                        _peak = db.peak_portfolio_value() or portfolio_value
+                    except Exception:
+                        _peak = portfolio_value
+                sizing_dec = compute_sizing_decision(
+                    closed_positions=_closed_all,
+                    portfolio_value=portfolio_value,
+                    peak_portfolio_value=_peak,
+                    today_pnl_pct=_today_pnl_pct,
+                    daily_loss_limit_pct=2.0,
+                )
+                if sizing_dec.final_mult != 1.0:
+                    orig_krw = max_order_krw
+                    max_order_krw = max(
+                        cfg.DYNAMIC_ORDER_MIN_KRW,
+                        int(max_order_krw * sizing_dec.final_mult),
+                    )
+                    sizing_dec.log_summary()
+                    logger.info(
+                        "[%s] 성과사이징 | %s원 → %s원 (×%.2f)",
+                        ticker, f"{orig_krw:,.0f}", f"{max_order_krw:,.0f}",
+                        sizing_dec.final_mult,
+                    )
+                self.events.append(
+                    "performance_sizing",
+                    "trader.evaluate_and_buy",
+                    {"ticker": ticker, "final_mult": sizing_dec.final_mult,
+                     "perf_scalar": sizing_dec.perf_scalar,
+                     "vol_scalar": sizing_dec.vol_scalar,
+                     "dd_scalar": sizing_dec.dd_scalar,
+                     "today_pnl_pct": round(_today_pnl_pct, 3),
+                     "win_rate": sizing_dec.win_rate,
+                     "sharpe": sizing_dec.sharpe,
+                     "max_order_krw": max_order_krw,
+                     "note": sizing_dec.note},
+                    severity="INFO",
+                )
+            except Exception as _ps_err:
+                logger.debug("[%s] 성과 사이징 계산 실패 — 기본 금액 유지: %s", ticker, _ps_err)
+
             # ── ATR 기반 포지션 크기 + 손절가 계산 ───────────────────────────
             atr = candidate.get('atr') or 0.0
             if atr and not math.isnan(atr) and atr > 0:
                 risk_budget_krw = portfolio_value * cfg.RISK_PER_TRADE_PCT / 100
                 risk_per_share = atr * cfg.ATR_STOP_MULT
                 qty_by_risk = max(1, int(risk_budget_krw / risk_per_share))
-                qty_by_cap = max(1, cfg.ORDER_AMOUNT // current_price)
-                qty = min(qty_by_risk, qty_by_cap)  # ORDER_AMOUNT 상한 유지
+                qty_by_cap = max(1, max_order_krw // current_price)
+                qty = min(qty_by_risk, qty_by_cap)
                 stop_price = current_price - risk_per_share
                 logger.info(
-                    "[%s] 리스크 비례 포지션 | ATR=%.0f 손절가=%.0f 리스크예산=%s 수량=%d주",
-                    ticker, atr, stop_price, f"{risk_budget_krw:,.0f}원", qty,
+                    "[%s] 리스크 비례 포지션 | ATR=%.0f 손절가=%.0f 리스크예산=%s 주문상한=%s 수량=%d주",
+                    ticker, atr, stop_price,
+                    f"{risk_budget_krw:,.0f}원", f"{max_order_krw:,.0f}원", qty,
                 )
             else:
-                qty = max(1, cfg.ORDER_AMOUNT // current_price)
+                qty = max(1, max_order_krw // current_price)
                 stop_price = current_price * (1 + cfg.STOP_LOSS_PCT / 100)
                 logger.info("[%s] ATR 없음 → 고정 손절 %.1f%% 적용", ticker, cfg.STOP_LOSS_PCT)
 
@@ -398,6 +570,35 @@ class Trader:
                     ticker, kelly_f * 100, qty, max_kelly_qty,
                 )
                 qty = max_kelly_qty
+
+            sizing = None
+            # ── 포트폴리오 품질 기반 비중 산정 ─────────────────────────────
+            if cfg.USE_PORTFOLIO_SIZING:
+                sizing = self._portfolio_sizing_decision(candidate, qty, current_price)
+                self.events.append(
+                    "portfolio_sizing",
+                    "trader.evaluate_and_buy",
+                    sizing.as_dict(),
+                    severity="INFO" if sizing.recommended_qty > 0 else "WARN",
+                )
+                if sizing.recommended_qty <= 0:
+                    logger.info("[%s] 포트폴리오 사이징 결과 매수 수량 0주 → 패스", ticker)
+                    self._record_buy_skip(
+                        candidate,
+                        "portfolio_sizing_zero",
+                        sizing.as_dict(),
+                        severity="WARN",
+                    )
+                    continue
+                if sizing.recommended_qty < qty:
+                    logger.info(
+                        "[%s] 포트폴리오 사이징 수량 축소 | %d주 → %d주 | %s",
+                        ticker,
+                        qty,
+                        sizing.recommended_qty,
+                        " / ".join(sizing.warnings or sizing.reasons),
+                    )
+                    qty = sizing.recommended_qty
 
             assessment = self._assess_buy_risk(candidate, qty, current_price, rsi)
             self.events.append(
@@ -453,59 +654,146 @@ class Trader:
                 )
                 qty = assessment.recommended_quantity
 
-            # AI 최종 매수 확인 (ANTHROPIC_API_KEY 없으면 기본 승인, API 오류도 기본 승인)
-            try:
-                from src.market.environment import ai_trade_confirm
-                _ai = ai_trade_confirm(
-                    ticker=ticker,
-                    name=name,
-                    gap_pct=candidate["gap_pct"],
-                    rsi=rsi,
-                    volume_ratio=candidate.get("volume_ratio") or 1.0,
-                    env=env,
-                    signal_score=signal_score,
-                    ind=ind,
-                )
+            quality = None
+            if cfg.USE_EXECUTION_QUALITY:
+                quality = self._execution_quality(candidate, qty, current_price)
                 self.events.append(
-                    "ai_trade_confirm",
+                    "execution_quality",
                     "trader.evaluate_and_buy",
-                    {"ticker": ticker, "name": name, **_ai},
-                    severity="INFO" if _ai["decision"] == "BUY_CONFIRM" else "WARN",
+                    {"ticker": ticker, "name": name, **quality.as_dict()},
+                    severity="INFO" if quality.score >= cfg.EXECUTION_QUALITY_REDUCE_BELOW else "WARN",
                 )
-                if _ai["decision"] == "PASS":
-                    logger.info(
-                        "[%s] AI 매수 거부 (확신:%d%%) — %s",
-                        ticker, _ai.get("confidence", 0), _ai.get("reason", ""),
+                if quality.score < cfg.EXECUTION_QUALITY_REDUCE_BELOW and qty > 1:
+                    reduced_qty = max(1, math.floor(qty * cfg.EXECUTION_QUALITY_REDUCE_MULT))
+                    logger.warning(
+                        "[%s] 체결품질 %s(%d점) 낮음 → 시장가 수량 축소 %d→%d주",
+                        ticker, quality.grade, quality.score, qty, reduced_qty,
                     )
-                    self._record_buy_skip(
-                        candidate,
-                        "ai_rejected",
+                    qty = reduced_qty
+
+            decision = build_trade_decision_packet(
+                candidate=candidate,
+                requested_qty=int(assessment.requested_quantity or qty),
+                current_qty=qty,
+                signal_confidence=sig.confidence,
+                signal_score=signal_score,
+                risk_assessment=assessment,
+                sizing_decision=sizing,
+                execution_quality=quality,
+                data_quality=data_quality,
+                market_environment=env,
+            )
+            self.events.append(
+                "trade_decision",
+                "trader.evaluate_and_buy",
+                decision.as_dict(),
+                severity="INFO" if decision.is_actionable else "WARN",
+            )
+            if not decision.is_actionable:
+                logger.info(
+                    "[%s] 최종 매수 의사결정 %s — %s",
+                    ticker,
+                    decision.action,
+                    " / ".join(decision.blockers or decision.warnings or decision.reasons),
+                )
+                self._record_buy_skip(
+                    candidate,
+                    f"trade_decision_{decision.action.lower()}",
+                    decision.as_dict(),
+                    severity="WARN",
+                )
+                continue
+            if decision.final_qty < qty:
+                logger.info(
+                    "[%s] 최종 의사결정 수량 보정 | %d주 → %d주 | 확신도=%d",
+                    ticker, qty, decision.final_qty, decision.conviction_score,
+                )
+                qty = decision.final_qty
+
+            if cfg.USE_AI_TRADE_CONFIRM:
+                # AI는 기본적으로 자문/감사 로그다. 주문 차단권은 명시 옵션이 켜질 때만 부여한다.
+                try:
+                    from src.market.environment import ai_trade_confirm
+                    _ai = ai_trade_confirm(
+                        ticker=ticker,
+                        name=name,
+                        gap_pct=candidate["gap_pct"],
+                        rsi=rsi,
+                        volume_ratio=candidate.get("volume_ratio") or 1.0,
+                        env=env,
+                        signal_score=signal_score,
+                        ind=ind,
+                    )
+                    self.events.append(
+                        "ai_trade_confirm",
+                        "trader.evaluate_and_buy",
                         {
-                            "confidence": _ai.get("confidence", 0),
-                            "reason": _ai.get("reason", ""),
-                            "rsi": round(rsi, 2),
-                            "signal_score": signal_score,
+                            "ticker": ticker,
+                            "name": name,
+                            "can_block": cfg.AI_TRADE_CONFIRM_CAN_BLOCK,
+                            **_ai,
                         },
-                        severity="WARN",
+                        severity="INFO" if _ai["decision"] == "BUY_CONFIRM" else "WARN",
                     )
-                    if self.slack:
-                        self.slack.send(
-                            f"🤖 *AI 매수 거부* | {name}({ticker})\n"
-                            f"확신:{_ai.get('confidence', 0)}% | {_ai.get('reason', '')}"
+                    if _ai["decision"] == "PASS" and cfg.AI_TRADE_CONFIRM_CAN_BLOCK:
+                        logger.info(
+                            "[%s] AI 매수 거부 (확신:%d%%) — %s",
+                            ticker, _ai.get("confidence", 0), _ai.get("reason", ""),
                         )
-                    continue
-            except Exception as _ai_err:
-                logger.warning("[%s] AI 매수 확인 실패 — 기본 승인: %s", ticker, _ai_err)
+                        self._record_buy_skip(
+                            candidate,
+                            "ai_rejected",
+                            {
+                                "confidence": _ai.get("confidence", 0),
+                                "reason": _ai.get("reason", ""),
+                                "rsi": round(rsi, 2),
+                                "signal_score": signal_score,
+                            },
+                            severity="WARN",
+                        )
+                        if self.slack:
+                            self.slack.send(
+                                f"🤖 *AI 매수 거부* | {name}({ticker})\n"
+                                f"확신:{_ai.get('confidence', 0)}% | {_ai.get('reason', '')}"
+                            )
+                        continue
+                    if _ai["decision"] == "PASS":
+                        logger.info(
+                            "[%s] AI 자문 PASS이나 차단권 비활성 → 로컬 퀀트 판단 유지",
+                            ticker,
+                        )
+                except Exception as _ai_err:
+                    logger.warning("[%s] AI 매수 확인 실패 — 로컬 퀀트 판단 유지: %s", ticker, _ai_err)
 
             try:
+                # ── 지정가 vs 시장가 진입 판단 ──────────────────────────────
+                # 갭다운 직후 호가가 얇아 시장가는 불리한 체결 위험이 있다.
+                # USE_LIMIT_ORDER_ENTRY=true 이면 스캔 시점 가격 기준으로 지정가 제출.
+                # 현재가 대비 LIMIT_ENTRY_DISCOUNT_PCT% 낮게 설정해 인내심 있는 진입.
+                if cfg.USE_LIMIT_ORDER_ENTRY:
+                    _disc = cfg.LIMIT_ENTRY_DISCOUNT_PCT / 100
+                    _raw_limit = current_price * (1 - _disc)
+                    limit_px = int((_raw_limit // 10) * 10) or int(current_price)  # 10원 단위 절사
+                    _otype = "LIMIT"
+                else:
+                    limit_px = 0
+                    _otype = "MARKET"
+
                 order = self.execution.submit_order(OrderRequest(
                     ticker=ticker,
                     side="BUY",
                     quantity=qty,
-                    order_type="MARKET",
+                    order_type=_otype,
+                    limit_price=limit_px,
                     strategy_id="gapdown_rsi",
                     idempotency_key=f"gapdown_rsi:BUY:{ticker}:{candidate.get('screened_at', '')}",
                 ))
+                logger.info(
+                    "[%s] %s 주문 제출 | 수량=%d주 | %s | 한도가=%s",
+                    ticker, _otype, qty,
+                    f"{current_price:,.0f}원(현재)",
+                    f"{limit_px:,.0f}원" if limit_px else "시장가",
+                )
                 if not order.is_accepted:
                     raise RuntimeError(order.error or f"주문 실패: {order.status}")
                 if order.filled_quantity <= 0:
@@ -603,11 +891,21 @@ class Trader:
                 )
 
                 if self.slack:
+                    _order_krw = int(buy_price * filled_qty)
+                    _dart_note = ""
+                    try:
+                        from src.market.dart_filter import _result_cache
+                        _dr = _result_cache.get(ticker)
+                        if _dr and _dr.caution_keywords:
+                            _dart_note = f"\n⚠️ DART 주의: {', '.join(_dr.caution_keywords[:2])}"
+                    except Exception:
+                        pass
                     self.slack.send(
                         f"🟢 *매수* | {name}({ticker})\n"
-                        f"가격: {buy_price:,.0f}원 | 수량: {filled_qty}주\n"
+                        f"가격: {buy_price:,.0f}원 | 수량: {filled_qty}주 | 금액: {_order_krw:,.0f}원\n"
                         f"RSI: {rsi:.1f} | 갭: {candidate['gap_pct']:+.1f}%\n"
                         f"신호점수: {signal_score} | 1차목표: {_tp1:,.0f}원 | 손절: {stop_price:,.0f}원"
+                        f"{_dart_note}"
                     )
 
             except Exception as e:
@@ -931,14 +1229,52 @@ class Trader:
         return penalty
 
     def _kelly_fraction(self) -> float:
-        """변동성 조정 Half-Kelly Criterion — 이중 방법론 보수적 조합.
+        """변동성 조정 Half-Kelly Criterion — DB 전체 이력 + 현 세션 통합.
 
-        방법1 (Classic Half-Kelly): f* = (p*b - q) / b 의 절반
-        방법2 (Sharpe-Kelly):       f* = μ / σ²  의 절반 (분산 기반 최적 비중)
-
-        두 방법의 최솟값을 사용해 과최적화 방지.
-        이력 거래 수가 KELLY_MIN_TRADES 미만이면 기본값 반환.
+        DB에서 실전 거래 이력 전체를 읽어 Half-Kelly와 Sharpe-Kelly를 계산.
+        봇 재시작 시에도 과거 성과가 유지된다.
+        DB 이력 부족 시 현 세션 in-memory 포지션으로 fallback.
         """
+        # ── DB 전체 이력 우선 사용 ────────────────────────────────────────
+        if db is not None:
+            try:
+                stats = db.trade_stats(limit=200, dry_run=False)
+                n_db = stats.get("n_trades", 0)
+                if n_db >= cfg.KELLY_MIN_TRADES:
+                    win_rate = stats["win_rate"]
+                    avg_win = stats["avg_win_pct"] / 100   # % → 소수
+                    avg_loss = stats["avg_loss_pct"] / 100
+                    sharpe = stats.get("sharpe", 0.0)
+                    mean_r = stats["mean_pnl_pct"] / 100
+                    std_r = stats["std_pnl_pct"] / 100
+
+                    # 방법1: Classic Half-Kelly
+                    if avg_loss > 0:
+                        b = avg_win / avg_loss
+                        classic_kelly = (win_rate * b - (1 - win_rate)) / b
+                        half_kelly = classic_kelly / 2
+                    else:
+                        half_kelly = cfg.KELLY_FRACTION_DEFAULT
+
+                    # 방법2: Sharpe-Kelly
+                    variance_r = std_r ** 2
+                    if variance_r > 0 and mean_r > 0:
+                        sharpe_kelly = (mean_r / variance_r) / 2
+                    else:
+                        sharpe_kelly = half_kelly
+
+                    kelly_f = min(half_kelly, sharpe_kelly)
+                    logger.debug(
+                        "Kelly(DB %d건): classic=%.2f%% sharpe=%.2f%% → %.2f%% "
+                        "(승률%.0f%% Sharpe%.2f)",
+                        n_db, half_kelly * 100, sharpe_kelly * 100, kelly_f * 100,
+                        win_rate * 100, sharpe,
+                    )
+                    return max(0.0, min(cfg.KELLY_MAX_FRACTION, kelly_f))
+            except Exception as _ke:
+                logger.debug("DB Kelly 계산 실패 — in-memory fallback: %s", _ke)
+
+        # ── In-memory fallback (봇 시작 초기 또는 DB 오류 시) ────────────
         closed = [
             p for p in self.positions
             if p.exit_price is not None and getattr(p, 'initial_qty', 0) > 0
@@ -951,36 +1287,24 @@ class Trader:
         if not wins or not losses:
             return cfg.KELLY_FRACTION_DEFAULT
 
-        # ── 방법1: Classic Half-Kelly ─────────────────────────────────────
         win_rate = len(wins) / len(closed)
-        avg_win_r = sum(
-            (p.exit_price - p.buy_price) / p.buy_price for p in wins
-        ) / len(wins)
-        avg_loss_r = sum(
-            abs(p.exit_price - p.buy_price) / p.buy_price for p in losses
-        ) / len(losses)
-
+        avg_win_r = sum((p.exit_price - p.buy_price) / p.buy_price for p in wins) / len(wins)
+        avg_loss_r = sum(abs(p.exit_price - p.buy_price) / p.buy_price for p in losses) / len(losses)
         if avg_loss_r == 0:
             return cfg.KELLY_MAX_FRACTION
-
         b = avg_win_r / avg_loss_r
         classic_kelly = (win_rate * b - (1 - win_rate)) / b
         half_kelly = classic_kelly / 2
 
-        # ── 방법2: Sharpe-Kelly (분산 기반) ──────────────────────────────
         returns = [(p.exit_price - p.buy_price) / p.buy_price for p in closed]
         mean_r = sum(returns) / len(returns)
         variance_r = sum((r - mean_r) ** 2 for r in returns) / len(returns)
-        if variance_r > 0 and mean_r > 0:
-            sharpe_kelly = (mean_r / variance_r) / 2  # Half 적용
-        else:
-            sharpe_kelly = half_kelly  # 분산 기반 불가 시 classic으로 폴백
+        sharpe_kelly = (mean_r / variance_r) / 2 if (variance_r > 0 and mean_r > 0) else half_kelly
 
-        # 두 방법의 최솟값 (보수적 조합)
         kelly_f = min(half_kelly, sharpe_kelly)
         logger.debug(
-            "Kelly: classic=%.2f%% sharpe=%.2f%% → 적용=%.2f%% (거래%d건)",
-            half_kelly * 100, sharpe_kelly * 100, kelly_f * 100, len(closed),
+            "Kelly(메모리 %d건): classic=%.2f%% sharpe=%.2f%% → %.2f%%",
+            len(closed), half_kelly * 100, sharpe_kelly * 100, kelly_f * 100,
         )
         return max(0.0, min(cfg.KELLY_MAX_FRACTION, kelly_f))
 
@@ -1018,6 +1342,20 @@ class Trader:
             ai_confidence=max(0.0, min(100.0, 100.0 - rsi)),
             ai_risk_score=None,
         )
+        # ── KOSPI 실시간 등락률 조회 (시장 붕괴 체크용) ──────────────────
+        index_change_pct = None
+        try:
+            from pykrx import stock as _krx
+            _today_str = datetime.now().strftime("%Y%m%d")
+            _idx = _krx.get_index_ohlcv_by_date(_today_str, _today_str, "1001")
+            if _idx is not None and not _idx.empty:
+                _c = float(_idx["종가"].iloc[-1])
+                _o = float(_idx["시가"].iloc[-1])
+                if _o > 0:
+                    index_change_pct = round((_c / _o - 1) * 100, 3)
+        except Exception:
+            pass  # KOSPI 조회 실패 시 None 유지 (market_crash check가 pass 처리)
+
         ctx = RiskContext(
             request=request,
             portfolio=portfolio,
@@ -1027,11 +1365,71 @@ class Trader:
             avg_daily_volume_krw=avg_volume_krw,
             current_volume=None,
             prev_close=candidate.get('prev_close'),
-            index_change_pct=None,
+            index_change_pct=index_change_pct,
             vi_status=vi_status,
             professional_factors=professional_factors,
         )
         return self.risk_engine.evaluate(ctx)
+
+    def _portfolio_sizing_decision(self, candidate: dict, qty: int, current_price: int):
+        try:
+            from src.portfolio import size_candidate_position
+            portfolio = self._build_portfolio_state()
+            return size_candidate_position(
+                candidate,
+                portfolio,
+                current_price=float(current_price),
+                requested_qty=qty,
+                max_single_position_pct=cfg.SIZING_MAX_SINGLE_POSITION_PCT,
+                max_sector_pct=cfg.SIZING_MAX_SECTOR_PCT,
+                max_order_cash_pct=cfg.SIZING_MAX_ORDER_CASH_PCT,
+                max_order_volume_ratio=cfg.SIZING_MAX_ORDER_VOLUME_RATIO,
+            )
+        except Exception as e:
+            logger.warning("[%s] 포트폴리오 사이징 실패 — 기존 수량 유지: %s", candidate.get("ticker"), e)
+            from src.portfolio.sizing import SizingDecision
+            return SizingDecision(
+                ticker=candidate.get("ticker", ""),
+                requested_qty=qty,
+                recommended_qty=qty,
+                target_position_pct=0.0,
+                target_value_krw=qty * float(current_price or 0),
+                max_position_value_krw=qty * float(current_price or 0),
+                max_sector_value_krw=None,
+                max_liquidity_value_krw=None,
+                is_reduced=False,
+                warnings=[str(e)[:120]],
+            )
+
+    def _execution_quality(self, candidate: dict, qty: int, current_price: int):
+        try:
+            from src.execution import estimate_execution_quality
+            orderbook = self._latest_orderbook_for(candidate["ticker"])
+            avg_volume_krw = (
+                candidate.get("avg_daily_volume_krw")
+                or candidate.get("trading_value")
+                or _avg_value_from_bars(candidate.get("_bars"))
+            )
+            return estimate_execution_quality(
+                current_price=float(current_price),
+                quantity=qty,
+                avg_daily_volume_krw=avg_volume_krw,
+                orderbook=orderbook,
+                volume_ratio=candidate.get("volume_ratio"),
+            )
+        except Exception as e:
+            logger.warning("[%s] 체결품질 산출 실패 — 기본 통과: %s", candidate.get("ticker"), e)
+            from src.execution.quality import ExecutionQuality
+            return ExecutionQuality(
+                score=70,
+                grade="B",
+                expected_slippage_pct=None,
+                spread_pct=None,
+                depth_ratio=None,
+                order_value_ratio=None,
+                action="OK",
+                warnings=[str(e)[:120]],
+            )
 
     def _build_professional_factors(
         self,
@@ -1294,6 +1692,16 @@ class Trader:
         return stats
 
     def _today_pnl_krw(self) -> float:
+        """오늘 실현 손익 — DB 기반 (봇 재시작 시에도 정확)."""
+        # DB가 있으면 DB 기준 (재시작에도 유지)
+        if db is not None:
+            try:
+                db_pnl = db.today_pnl()
+                if db_pnl != 0.0:
+                    return db_pnl
+            except Exception:
+                pass
+        # DB 실패 시 in-memory fallback
         today = datetime.now().date()
         return float(sum(
             p.pnl_amount(p.exit_price)
@@ -1322,6 +1730,18 @@ def _safe_float(value) -> float | None:
             return None
         return float(value)
     except (TypeError, ValueError):
+        return None
+
+
+def _avg_value_from_bars(bars) -> float | None:
+    try:
+        if bars is None or getattr(bars, "empty", True):
+            return None
+        recent = bars.tail(20)
+        if recent.empty or "volume" not in recent or "close" not in recent:
+            return None
+        return float((recent["volume"] * recent["close"]).mean())
+    except Exception:
         return None
 
 

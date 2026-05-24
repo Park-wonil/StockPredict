@@ -16,6 +16,7 @@ for path in (str(BOT), str(ROOT)):
 
 from src.core.event_store import EventStore
 from src.execution import ExecutionEngine, OrderRequest
+from src.market.clock import build_market_clock
 from src.risk import PortfolioState, RiskContext, RiskEngine, TradeRequest
 from src.strategy.trader import Trader, _classify_event_payload
 from src.trading.models import MarketRegime, StrategySignal
@@ -126,6 +127,7 @@ class FakeKIS:
 
 
 def _buy_candidate():
+    now = datetime.now().isoformat()
     return {
         "ticker": "005930",
         "name": "삼성전자",
@@ -136,7 +138,7 @@ def _buy_candidate():
         "volume_ratio": 2.0,
         "sector": "반도체",
         "atr": 100,
-        "screened_at": "2026-05-22T09:00:00",
+        "screened_at": now,
         "risk_timestamp": KST.localize(datetime(2026, 5, 22, 10, 0, 0)),
     }
 
@@ -392,6 +394,12 @@ class TradingValidationTest(unittest.TestCase):
 
         reason = _buy_blocking_reason(
             {
+                "id": 1,
+                "event_type": "strategy_signal",
+                "payload": {"candidate_count": 1},
+                "created_at": "2026-05-22T10:00:00",
+            },
+            {
                 "id": 3,
                 "event_type": "buy_skip",
                 "payload": {"ticker": "005930", "reason": "risk_blocked"},
@@ -405,6 +413,110 @@ class TradingValidationTest(unittest.TestCase):
         )
 
         self.assertEqual(reason, "005930 매수 스킵: risk_blocked")
+
+    def test_dashboard_buy_blocking_reason_detects_after_hours_scan_only(self):
+        from src.dashboard.state import _buy_blocking_reason
+
+        reason = _buy_blocking_reason(
+            {
+                "id": 10,
+                "event_type": "strategy_signal",
+                "created_at": "2026-05-22T20:24:03",
+                "payload": {"candidate_count": 9},
+            },
+            None,
+            None,
+            None,
+        )
+
+        self.assertEqual(reason, "후보는 생성됐지만 매수 가능 시간대 밖의 스캔")
+
+    def test_market_clock_marks_after_hours_and_next_buy_window(self):
+        clock = build_market_clock(KST.localize(datetime(2026, 5, 22, 20, 24, 0)))
+
+        self.assertEqual(clock["phase"], "AFTER_HOURS")
+        self.assertFalse(clock["is_buy_window"])
+        self.assertIn("2026-05-25T09:00:00", clock["next_buy_start"])
+
+    def test_dashboard_buy_blocking_reason_reports_offhours_plan(self):
+        from src.dashboard.state import _buy_blocking_reason
+
+        signal = {
+            "id": 1,
+            "event_type": "strategy_signal",
+            "created_at": "2026-05-22T20:24:03",
+            "payload": {"candidate_count": 9},
+        }
+        plan = {
+            "id": 2,
+            "event_type": "offhours_plan",
+            "created_at": "2026-05-22T20:30:00",
+            "payload": {"candidate_count": 9, "next_buy_start": "2026-05-25T09:00:00+09:00"},
+        }
+
+        reason = _buy_blocking_reason(signal, None, None, None, None, None, None, plan)
+
+        self.assertIn("장외 준비 완료", reason)
+        self.assertIn("후보 9개", reason)
+
+    def test_dashboard_buy_blocking_reason_reports_trade_decision(self):
+        from src.dashboard.state import _buy_blocking_reason
+
+        signal = {
+            "id": 1,
+            "event_type": "strategy_signal",
+            "created_at": "2026-05-22T10:00:00",
+            "payload": {"candidate_count": 1},
+        }
+        decision = {
+            "id": 4,
+            "event_type": "trade_decision",
+            "created_at": "2026-05-22T10:01:00",
+            "payload": {
+                "ticker": "005930",
+                "action": "REDUCE_SIZE",
+                "is_actionable": True,
+                "final_qty": 3,
+                "conviction_score": 72,
+            },
+        }
+
+        reason = _buy_blocking_reason(
+            signal,
+            None,
+            None,
+            None,
+            latest_trade_decision=decision,
+        )
+
+        self.assertIn("005930 최종 의사결정 REDUCE_SIZE", reason)
+        self.assertIn("3주", reason)
+
+    def test_quant_maturity_requires_real_validation_artifact_for_expert_target(self):
+        from src.dashboard import state as dashboard_state
+
+        original = dashboard_state._has_non_dry_validation_artifact
+        try:
+            dashboard_state._has_non_dry_validation_artifact = lambda: False
+            maturity = dashboard_state._quant_maturity(
+                counts={"strategy_signal": 1, "trade_decision": 1},
+                latest_kis_check={"payload": {"ok": True}},
+                latest_ws_status={"event_type": "websocket_connected"},
+            )
+            self.assertLess(maturity["code_maturity_pct"], 95)
+            self.assertIn("walkforward_montecarlo_validation", maturity["missing"])
+
+            dashboard_state._has_non_dry_validation_artifact = lambda: True
+            maturity = dashboard_state._quant_maturity(
+                counts={"strategy_signal": 1, "trade_decision": 1},
+                latest_kis_check={"payload": {"ok": True}},
+                latest_ws_status={"event_type": "websocket_connected"},
+            )
+            self.assertGreaterEqual(maturity["code_maturity_pct"], 95)
+            self.assertGreaterEqual(maturity["target_code_maturity_pct"], 95)
+            self.assertIn("퀀트 전문가급", maturity["phase"])
+        finally:
+            dashboard_state._has_non_dry_validation_artifact = original
 
     def test_trader_news_digest_uses_counts_not_ai_text_for_risk(self):
         fake_kis = FakeKIS()
@@ -653,7 +765,7 @@ class TradingValidationTest(unittest.TestCase):
                 "volume_ratio": 2.0,
                 "sector": "반도체",
                 "atr": 100,
-                "screened_at": "2026-05-22T09:00:00",
+                "screened_at": datetime.now().isoformat(),
                 "risk_timestamp": KST.localize(datetime(2026, 5, 22, 10, 0, 0)),
             }
             regime = MarketRegime(
@@ -684,6 +796,29 @@ class TradingValidationTest(unittest.TestCase):
             self.assertEqual(len(bought), 1)
             self.assertEqual(len(fake_kis.orders), 1)
             self.assertEqual(fake_kis.orders[0]["ticker"], "005930")
+
+    def test_default_flow_does_not_call_ai_trade_confirm(self):
+        fake_kis = FakeKIS()
+        trader = Trader(fake_kis, dry_run=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            trader.events = EventStore(Path(tmp) / "events.sqlite3")
+            trader.execution.audit.log_dir = Path(tmp) / "logs"
+            regime = MarketRegime(
+                regime="BULL",
+                kospi_change_20d=3.0,
+                kospi_above_ma60=True,
+                ma20_above_ma60=True,
+                note="test bull",
+            )
+
+            with patch("src.trading.engine.detect_regime", return_value=regime), \
+                 patch.object(trader.strategy_engine, "generate_signals", return_value=[_buy_signal()]), \
+                 patch("src.strategy.trader.build_rsi_series", return_value=(20.0, 20)), \
+                 patch("src.market.environment.ai_trade_confirm") as ai_confirm:
+                bought = trader.evaluate_and_buy([_buy_candidate()])
+
+            self.assertEqual(len(bought), 1)
+            ai_confirm.assert_not_called()
 
 
 if __name__ == "__main__":

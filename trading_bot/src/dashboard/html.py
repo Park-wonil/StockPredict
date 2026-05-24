@@ -1,4 +1,4 @@
-"""Dashboard renderer — production-quality dark navy fintech UI."""
+"""Dashboard renderer — production-quality operator fintech UI."""
 from __future__ import annotations
 
 import html
@@ -22,6 +22,7 @@ def render_dashboard(state: dict[str, Any]) -> str:
    DESIGN TOKENS
 ════════════════════════════════════════════════════════════════ */
 :root {{
+  color-scheme: dark;
   --bg:         #050d1a;
   --surface:    #0d1829;
   --surface2:   #111f33;
@@ -53,6 +54,35 @@ def render_dashboard(state: dict[str, Any]) -> str:
   --radius-md:  12px;
   --shadow-card: 0 1px 3px rgba(0,0,0,.4), 0 8px 24px rgba(0,0,0,.2);
   --transition:  all 0.2s ease;
+}}
+
+body[data-theme="light"] {{
+  color-scheme: light;
+  --bg:         #f5f7fb;
+  --surface:    #ffffff;
+  --surface2:   #f8fafc;
+  --surface3:   #eef4ff;
+  --border:     #d9e3f0;
+  --border2:    #b9cbe3;
+  --text:       #172033;
+  --text2:      #334155;
+  --muted:      #64748b;
+  --muted2:     #94a3b8;
+  --blue:       #2563eb;
+  --blue-dim:   rgba(37,99,235,.10);
+  --blue-glow:  rgba(37,99,235,.20);
+  --green:      #059669;
+  --green-dim:  rgba(5,150,105,.10);
+  --red:        #dc2626;
+  --red-dim:    rgba(220,38,38,.10);
+  --amber:      #d97706;
+  --amber-dim:  rgba(217,119,6,.12);
+  --purple:     #7c3aed;
+  --bull:       #059669;
+  --bear:       #dc2626;
+  --sideways:   #d97706;
+  --unknown:    #64748b;
+  --shadow-card: 0 1px 2px rgba(15,23,42,.05), 0 12px 28px rgba(15,23,42,.08);
 }}
 
 /* ════════════════════════════════════════════════════════════════
@@ -106,6 +136,10 @@ body {{
   top: 0;
   z-index: 200;
 }}
+body[data-theme="light"] .header {{
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: 0 1px 0 rgba(15,23,42,.04);
+}}
 
 .brand {{
   display: flex;
@@ -134,6 +168,7 @@ body {{
   color: #fff;
   letter-spacing: -0.3px;
 }}
+body[data-theme="light"] .brand-name {{ color: var(--text); }}
 .brand-tag {{
   font-size: 11px;
   color: var(--muted);
@@ -158,6 +193,26 @@ body {{
   font-size: 12px;
   font-weight: 600;
   color: #34d399;
+}}
+body[data-theme="light"] .live-badge {{ color: var(--green); }}
+
+.theme-toggle {{
+  border: 1px solid var(--border);
+  background: var(--surface2);
+  color: var(--text2);
+  border-radius: 999px;
+  padding: 7px 12px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: var(--transition);
+  white-space: nowrap;
+}}
+.theme-toggle:hover {{
+  border-color: var(--blue);
+  color: var(--text);
+  background: var(--blue-dim);
 }}
 .live-dot {{
   width: 7px;
@@ -223,6 +278,7 @@ body {{
   letter-spacing: -1px;
   color: #fff;
 }}
+body[data-theme="light"] .hc-value {{ color: var(--text); }}
 .hc-hint {{
   font-size: 11px;
   color: var(--muted);
@@ -267,6 +323,7 @@ body {{
 }}
 .card-head .icon {{ font-size: 16px; flex-shrink: 0; }}
 .card-head h3 {{ font-size: 13px; font-weight: 700; color: #fff; flex: 1; }}
+body[data-theme="light"] .card-head h3 {{ color: var(--text); }}
 .card-head .desc {{ font-size: 11px; color: var(--muted); white-space: nowrap; }}
 .card-body {{ padding: 16px 18px; }}
 
@@ -341,6 +398,7 @@ body {{
   margin-top: 12px;
   line-height: 1.7;
 }}
+body[data-theme="light"] .info-box {{ color: #1d4ed8; }}
 .warn-box {{
   background: var(--amber-dim);
   border: 1px solid rgba(245,158,11,.25);
@@ -351,6 +409,7 @@ body {{
   margin-top: 12px;
   line-height: 1.7;
 }}
+body[data-theme="light"] .warn-box {{ color: #92400e; }}
 .success-box {{
   background: var(--green-dim);
   border: 1px solid rgba(16,185,129,.25);
@@ -361,6 +420,7 @@ body {{
   margin-top: 12px;
   line-height: 1.7;
 }}
+body[data-theme="light"] .success-box {{ color: #047857; }}
 .error-box {{
   background: var(--red-dim);
   border: 1px solid rgba(239,68,68,.25);
@@ -371,6 +431,7 @@ body {{
   margin-top: 12px;
   line-height: 1.7;
 }}
+body[data-theme="light"] .error-box {{ color: #b91c1c; }}
 
 /* ════════════════════════════════════════════════════════════════
    P&L
@@ -382,7 +443,7 @@ body {{
    PROGRESS BAR
 ════════════════════════════════════════════════════════════════ */
 .bar-track {{
-  background: rgba(255,255,255,.05);
+  background: rgba(148,163,184,.18);
   border-radius: 4px;
   height: 6px;
   overflow: hidden;
@@ -432,6 +493,7 @@ body {{
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;
 }}
+body[data-theme="light"] .log-wrap {{ background: #f8fafc; }}
 .log-wrap::-webkit-scrollbar {{ width: 4px; }}
 .log-wrap::-webkit-scrollbar-track {{ background: transparent; }}
 .log-wrap::-webkit-scrollbar-thumb {{ background: var(--border); border-radius: 4px; }}
@@ -448,7 +510,7 @@ body {{
   transition: background .1s;
 }}
 .log-entry:last-child {{ border-bottom: 0; }}
-.log-entry:hover {{ background: rgba(255,255,255,.02); }}
+.log-entry:hover {{ background: rgba(59,130,246,.06); }}
 .log-time  {{ color: var(--muted2); }}
 .log-type  {{ color: var(--blue); font-weight: 700; }}
 .log-type.warn  {{ color: var(--amber); }}
@@ -489,6 +551,7 @@ body {{
 .step-num.active  {{ background: var(--blue);  box-shadow: 0 0 10px rgba(59,130,246,.3); }}
 .step-num.waiting {{ background: var(--surface3); color: var(--muted); }}
 .step-body strong {{ display: block; font-size: 13px; color: #fff; margin-bottom: 4px; }}
+body[data-theme="light"] .step-body strong {{ color: var(--text); }}
 .step-body span   {{ font-size: 12px; color: var(--muted); line-height: 1.5; }}
 .step-badge {{
   display: inline-flex;
@@ -504,6 +567,7 @@ body {{
 .step-badge.done    {{ background: var(--green-dim);  color: #34d399; }}
 .step-badge.active  {{ background: var(--blue-dim);   color: #60a5fa; }}
 .step-badge.waiting {{ background: rgba(255,255,255,.05); color: var(--muted); }}
+body[data-theme="light"] .step-badge.waiting {{ background: rgba(100,116,139,.10); }}
 
 /* ════════════════════════════════════════════════════════════════
    RISK ITEMS
@@ -519,6 +583,7 @@ body {{
 .risk-icon {{ font-size: 18px; flex-shrink: 0; width: 28px; text-align: center; }}
 .risk-info {{ flex: 1; min-width: 0; }}
 .risk-info strong {{ font-size: 13px; color: #fff; display: block; margin-bottom: 2px; }}
+body[data-theme="light"] .risk-info strong {{ color: var(--text); }}
 .risk-info span   {{ font-size: 11px; color: var(--muted); line-height: 1.4; }}
 .risk-status {{ flex-shrink: 0; }}
 .triggered-badge {{
@@ -554,6 +619,7 @@ body {{
 }}
 .role-chip:hover {{ border-color: var(--border2); }}
 .role-chip strong {{ display: block; font-size: 12px; color: #fff; margin-bottom: 4px; }}
+body[data-theme="light"] .role-chip strong {{ color: var(--text); }}
 .role-chip span   {{ display: block; font-size: 11px; color: var(--muted); line-height: 1.5; }}
 
 /* ════════════════════════════════════════════════════════════════
@@ -566,6 +632,7 @@ body {{
   padding: 8px 4px 4px;
   margin-top: 12px;
 }}
+body[data-theme="light"] .sparkline-wrap {{ background: #f8fafc; }}
 .sparkline {{ width: 100%; height: 64px; display: block; }}
 
 /* ════════════════════════════════════════════════════════════════
@@ -582,6 +649,7 @@ body {{
 .kis-icon {{ font-size: 24px; flex-shrink: 0; }}
 .kis-info {{ flex: 1; }}
 .kis-info strong {{ font-size: 14px; color: #fff; display: block; margin-bottom: 3px; }}
+body[data-theme="light"] .kis-info strong {{ color: var(--text); }}
 .kis-info span   {{ font-size: 12px; color: var(--muted); }}
 .kis-state {{
   font-size: 13px;
@@ -609,17 +677,18 @@ body {{
 }}
 .signal-meta {{ flex: 1; }}
 .signal-meta .ticker-name {{ font-size: 15px; font-weight: 700; color: #fff; }}
+body[data-theme="light"] .signal-meta .ticker-name {{ color: var(--text); }}
 .signal-meta .signal-detail {{ font-size: 12px; color: var(--muted); margin-top: 3px; }}
 
 .agent-opinion {{
   border-left: 3px solid;
   padding: 10px 14px;
   margin-bottom: 8px;
-  background: rgba(255,255,255,.02);
+  background: rgba(59,130,246,.04);
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   transition: var(--transition);
 }}
-.agent-opinion:hover {{ background: rgba(255,255,255,.04); }}
+.agent-opinion:hover {{ background: rgba(59,130,246,.08); }}
 .agent-opinion:last-child {{ margin-bottom: 0; }}
 .agent-opinion-header {{
   display: flex;
@@ -663,6 +732,7 @@ body {{
 }}
 .tab-btn:hover {{ color: var(--text); }}
 .tab-btn.active {{ color: #fff; border-bottom-color: var(--blue); }}
+body[data-theme="light"] .tab-btn.active {{ color: var(--blue); }}
 .tab-badge {{
   font-size: 10px;
   font-weight: 700;
@@ -700,6 +770,7 @@ body {{
 .pos-table tr:last-child td {{ border-bottom: 0; }}
 .pos-table tr:hover td {{ background: rgba(59,130,246,.04); }}
 .pos-ticker {{ font-size: 13px; font-weight: 800; color: #fff; display: block; }}
+body[data-theme="light"] .pos-ticker {{ color: var(--text); }}
 .pos-name   {{ font-size: 11px; color: var(--muted); margin-top: 1px; }}
 .pos-pnl-bar {{
   height: 3px;
@@ -730,7 +801,7 @@ body {{
 }}
 </style>
 </head>
-<body>
+<body data-theme="light">
 
 <!-- ════ HEADER ════ -->
 <header class="header">
@@ -743,6 +814,7 @@ body {{
   </div>
   <div class="header-right">
     <div id="regime-badge-header" class="header-regime"></div>
+    <button class="theme-toggle" type="button" onclick="toggleTheme()" aria-label="라이트/다크 모드 전환">라이트 모드</button>
     <div class="live-badge">
       <div class="live-dot"></div>
       실시간 · 3초 갱신
@@ -772,6 +844,29 @@ body {{
 <script>
 let STATE = {state_json};
 let currentTab = STATE.active_mode || 'paper';
+
+function applyTheme(theme) {{
+  const next = theme === 'dark' ? 'dark' : 'light';
+  document.body.dataset.theme = next;
+  const btn = document.querySelector('.theme-toggle');
+  if (btn) btn.textContent = next === 'dark' ? '다크 모드' : '라이트 모드';
+}}
+
+function toggleTheme() {{
+  const current = document.body.dataset.theme === 'dark' ? 'dark' : 'light';
+  const next = current === 'dark' ? 'light' : 'dark';
+  localStorage.setItem('stockpredict-theme', next);
+  applyTheme(next);
+}}
+
+applyTheme(localStorage.getItem('stockpredict-theme') || 'light');
+
+window.addEventListener('message', (event) => {{
+  const data = event.data || {{}};
+  if (data.type === 'stockpredict-theme') {{
+    applyTheme(data.theme);
+  }}
+}});
 
 /* ════════════════════════════════════════════════════════════════
    UTILITIES
@@ -984,6 +1079,11 @@ function renderSidebar() {{
         ${{row('손절', strat.stop_loss_pct + '%', '도달 시 자동 매도로 손실 제한')}}
         ${{row('최대 보유', strat.max_positions + '개', '동시 보유 가능 최대 종목 수')}}
         ${{row('종목당 투자금', money(strat.order_amount), '한 종목에 투자하는 금액')}}
+        ${{row('팩터 점수', strat.use_factor_scoring ? `ON · 가중치 ${{Number(strat.factor_score_weight || 0).toFixed(2)}}` : 'OFF', '가치·퀄리티·모멘텀·유동성 기반 후보 랭킹 보정')}}
+        ${{row('팩터 차단', strat.factor_block_below_min ? `ON · 최소 ${{strat.min_factor_score}}점` : 'OFF', '기본값은 매수 차단 없이 점수 보정만 적용')}}
+        ${{row('포트폴리오 사이징', strat.use_portfolio_sizing ? `ON · 단일 ${{strat.sizing_max_single_position_pct}}% / 섹터 ${{strat.sizing_max_sector_pct}}%` : 'OFF', '팩터 품질·현금·섹터·유동성 기반 주문 수량 보정')}}
+        ${{row('체결품질 보정', strat.use_execution_quality ? `ON · ${{strat.execution_quality_reduce_below}}점 미만 축소` : 'OFF', '호가 스프레드·잔량·거래대금 기반 시장가 주문 품질 점검')}}
+        ${{row('데이터 품질', strat.use_data_quality_guard ? `ON · 지연 ${{strat.data_max_staleness_min}}분 초과 차단` : 'OFF', '후보 스냅샷·가격·거래대금 이상 여부를 주문 전 검증')}}
         <div class="info-box">💡 <strong>전략:</strong> ${{esc(((STATE.ai_cost_policy || {{}}).universe_name || 'KRX_TRADING_VALUE_TOP300'))}} ${{(STATE.ai_cost_policy || {{}}).universe_size || 300}}종목 중 갭다운 ${{Math.abs(strat.gap_down_threshold)}}% 이상 + RSI ${{strat.rsi_buy_threshold}} 이하 종목 매수 → +${{strat.take_profit_pct}}% 익절 / ${{strat.stop_loss_pct}}% 손절</div>
       </div>
     </div>
@@ -1035,7 +1135,7 @@ function renderMarketAnalysis() {{
     const chgStr = chg != null ? `<span class="${{pnlClass(chg)}}" style="font-size:11px;margin-left:6px">${{chg >= 0 ? '+' : ''}}${{chg.toFixed(2)}}%</span>` : '';
     return `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid rgba(30,58,95,.35)">
       <span style="font-size:12px;color:var(--muted)">${{esc(item.label)}}</span>
-      <span style="font-size:13px;font-weight:700;color:#fff">${{fmt(item.price)}}${{chgStr}}</span>
+      <span style="font-size:13px;font-weight:700;color:var(--text)">${{fmt(item.price)}}${{chgStr}}</span>
     </div>`;
   }}
 
@@ -1051,7 +1151,7 @@ function renderMarketAnalysis() {{
         ${{globalRow(g.usd_krw, v => v.toLocaleString('ko-KR', {{maximumFractionDigits:0}}) + '원')}}
         ${{globalRow(g.wti,     v => '$' + v.toFixed(1))}}
         ${{globalRow(g.us10y,   v => v.toFixed(2) + '%')}}
-        ${{k.kospi   ? `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid rgba(30,58,95,.35)"><span style="font-size:12px;color:var(--muted)">KOSPI</span><span style="font-size:13px;font-weight:700;color:#fff">${{k.kospi.price.toLocaleString('ko-KR')}}<span class="${{pnlClass(k.kospi.change_pct)}}" style="font-size:11px;margin-left:6px">${{k.kospi.change_pct >= 0 ? '+' : ''}}${{k.kospi.change_pct.toFixed(2)}}%</span></span></div>` : ''}}
+        ${{k.kospi   ? `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid rgba(30,58,95,.35)"><span style="font-size:12px;color:var(--muted)">KOSPI</span><span style="font-size:13px;font-weight:700;color:var(--text)">${{k.kospi.price.toLocaleString('ko-KR')}}<span class="${{pnlClass(k.kospi.change_pct)}}" style="font-size:11px;margin-left:6px">${{k.kospi.change_pct >= 0 ? '+' : ''}}${{k.kospi.change_pct.toFixed(2)}}%</span></span></div>` : ''}}
       </div>
     </div>`;
 
@@ -1062,7 +1162,7 @@ function renderMarketAnalysis() {{
       <div style="flex:1;min-width:0">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
           <span style="font-size:12px;font-weight:700;color:var(--text2)">${{esc(s.label)}}</span>
-          <span style="font-size:12px;font-weight:800;color:#fff;flex-shrink:0">${{esc(s.value)}}</span>
+          <span style="font-size:12px;font-weight:800;color:var(--text);flex-shrink:0">${{esc(s.value)}}</span>
         </div>
         <div style="font-size:11px;color:var(--muted);margin-top:2px">${{esc(s.note)}}</div>
       </div>
@@ -1193,7 +1293,7 @@ function renderMacro() {{
           <div style="display:flex;align-items:center;gap:10px">
             <span style="font-size:26px">${{fgIcon}}</span>
             <div>
-              <div style="font-size:22px;font-weight:800;color:#fff;line-height:1">${{fgVal != null ? fgVal : '-'}}</div>
+              <div style="font-size:22px;font-weight:800;color:var(--text);line-height:1">${{fgVal != null ? fgVal : '-'}}</div>
               <div style="font-size:12px;color:var(--muted);margin-top:2px">${{esc(fg.label || '-')}}</div>
             </div>
             ${{fg.diff != null ? `<div style="font-size:11px;margin-left:auto" class="${{pnlClass(fg.diff)}}">${{fg.diff >= 0 ? '+' : ''}}${{fg.diff}}</div>` : ''}}
@@ -1321,7 +1421,7 @@ function renderMain() {{
                   </td>
                   <td style="font-weight:700">${{(p.qty || 0).toLocaleString()}}주</td>
                   <td>${{Number(p.avg_price || 0).toLocaleString('ko-KR')}}원</td>
-                  <td style="font-weight:700;color:#fff">${{Number(p.current_price || 0).toLocaleString('ko-KR')}}원</td>
+                  <td style="font-weight:700;color:var(--text)">${{Number(p.current_price || 0).toLocaleString('ko-KR')}}원</td>
                   <td>
                     <span class="${{pnlClass(p.eval_profit)}}">${{pnlStr(p.eval_profit)}}</span>
                     <div class="pos-pnl-bar" style="background:${{barColor}};width:${{barW}}%;max-width:80px"></div>
@@ -1373,7 +1473,7 @@ function renderMain() {{
                 const timeStr = (e.created_at || '').substring(11, 19);
                 return `<tr>
                   <td style="color:var(--muted);font-size:11px">${{esc(timeStr)}}</td>
-                  <td><strong style="color:#fff">${{esc(p.ticker || '-')}}</strong>${{esc(p.name ? ' ' + p.name : '')}}</td>
+                  <td><strong style="color:var(--text)">${{esc(p.ticker || '-')}}</strong>${{esc(p.name ? ' ' + p.name : '')}}</td>
                   <td>${{side}}${{isDryRun}}</td>
                   <td>${{Number(qty).toLocaleString()}}주</td>
                   <td>${{price ? Number(price).toLocaleString('ko-KR') + '원' : '-'}}</td>
@@ -1413,6 +1513,7 @@ function renderMain() {{
           const latestSkip = (diag.latest_skip || {{}}).payload || {{}};
           const latestRisk = (diag.latest_risk_assessment || {{}}).payload || {{}};
           const latestUnfilled = (diag.latest_order_unfilled || {{}}).payload || {{}};
+          const latestDecision = (diag.latest_trade_decision || {{}}).payload || {{}};
 
           const screenEvt  = evts.find(e => e.event_type === 'strategy_signal');
           const screenPay  = (screenEvt || {{}}).payload || {{}};
@@ -1475,6 +1576,7 @@ function renderMain() {{
                   <div style="margin-top:8px;border:1px solid rgba(239,68,68,.22);background:rgba(239,68,68,.06);border-radius:var(--radius-sm);padding:10px 12px">
                     <div style="font-size:11px;font-weight:700;color:var(--red);margin-bottom:5px">최근 매수 진단</div>
                     <div style="font-size:12px;color:var(--text2);line-height:1.55">${{esc(diag.last_blocking_reason)}}</div>
+                    ${{latestDecision.action ? `<div style="font-size:11px;color:var(--muted);margin-top:5px">최종판단: <b>${{esc(latestDecision.ticker || '')}}</b> · ${{esc(latestDecision.action || '')}} · ${{Number(latestDecision.final_qty || 0)}}주 · 확신도 ${{esc(latestDecision.conviction_score ?? '-')}}</div>` : ''}}
                     ${{latestSkip.reason ? `<div style="font-size:11px;color:var(--muted);margin-top:5px">스킵: <b>${{esc(latestSkip.ticker || '')}}</b> · ${{esc(latestSkip.reason || '')}}</div>` : ''}}
                     ${{latestRisk.summary ? `<div style="font-size:11px;color:var(--muted);margin-top:4px">리스크: ${{esc(latestRisk.summary || '')}}</div>` : ''}}
                     ${{latestUnfilled.status ? `<div style="font-size:11px;color:var(--muted);margin-top:4px">미체결: ${{esc(latestUnfilled.ticker || '')}} · ${{esc(latestUnfilled.status || '')}}</div>` : ''}}
@@ -1504,6 +1606,29 @@ function renderMain() {{
                 }}</span>
               </div>
             </div>
+          `;
+        }})()}}
+      </div>
+    </div>
+
+    <!-- 퀀트 성숙도 -->
+    <div class="card">
+      <div class="card-head">
+        <span class="icon">📊</span>
+        <h3>퀀트 성숙도</h3>
+        <span class="desc">전문가급 진행률</span>
+      </div>
+      <div class="card-body">
+        ${{(function() {{
+          const qm = STATE.quant_maturity || {{}};
+          const checks = qm.checks || [];
+          const passed = checks.filter(c => c.passed).length;
+          return `
+            ${{row('코드 성숙도', `<span style="font-size:18px;font-weight:800;color:var(--green)">${{qm.code_maturity_pct || 0}}%</span>`, '퀀트 엔진·리스크·사이징·체결품질·검증 로직 구현 기준')}}
+            ${{row('실시간 운용 준비도', `<span style="font-size:18px;font-weight:800;color:var(--amber)">${{qm.live_readiness_pct || 0}}%</span>`, 'KIS 점검·실시간 호가/체결·최근 전략 이벤트까지 포함한 운영 기준')}}
+            ${{row('검증 항목', `${{passed}}/${{checks.length}} 통과`, '목표 코드 성숙도 95% 이상')}}
+            <div class="info-box">${{esc(qm.phase || '퀀트 성숙도 산정 대기')}}</div>
+            ${{(qm.missing || []).length ? `<div class="warn-box" style="margin-top:10px">남은 항목: ${{(qm.missing || []).map(esc).join(' · ')}}</div>` : ''}}
           `;
         }})()}}
       </div>
@@ -1551,13 +1676,20 @@ function renderMain() {{
       </div>
       <div class="card-body">
         ${{(function() {{
+          const aiPolicy = STATE.ai_cost_policy || {{}};
+          const policyBox = `
+            <div class="info-box" style="margin-bottom:12px">
+              💡 AI는 기본적으로 저빈도 자문/감사 로그입니다. 매수 결정권은 로컬 퀀트·리스크 엔진에 있으며,
+              AI 매수확인 ${{aiPolicy.use_ai_trade_confirm ? 'ON' : 'OFF'}} · 차단권 ${{aiPolicy.ai_trade_confirm_can_block ? 'ON' : 'OFF'}} · 일일 분석한도 ${{aiPolicy.max_analyses_per_day || 0}}종목
+            </div>
+          `;
           const dec = STATE.ai_decision;
           if (!dec) return `
+            ${{policyBox}}
             <div style="color:var(--muted);text-align:center;padding:20px 0;font-size:13px">
               최근 AI 분석 없음
               <div style="font-size:11px;margin-top:8px;color:var(--muted2)">터미널에서 <code style="background:var(--surface3);border:1px solid var(--border);padding:2px 7px;border-radius:5px;font-size:11px">python3 main.py --ai-candidates</code> 실행</div>
             </div>
-            <div class="info-box">💡 AI 투자위원회는 리스크 CIO, 퀀트 트레이더, 리서치 애널리스트, AI 모델링 박사, 컴플라이언스 책임자 관점에서 종목과 운용 조건을 함께 검토합니다. 최종 결정은 리스크 엔진이 승인해야 주문으로 전환됩니다.</div>
           `;
 
           const d = dec.payload || {{}};
@@ -1570,6 +1702,7 @@ function renderMain() {{
           const sc = sigColors[d.final_signal] || sigColors.NO_SIGNAL;
 
           return `
+            ${{policyBox}}
             <div class="signal-header">
               <div class="signal-badge" style="background:${{sc.bg}};color:${{sc.color}};border:1px solid ${{sc.border}}">${{d.final_signal || '?'}}</div>
               <div class="signal-meta">

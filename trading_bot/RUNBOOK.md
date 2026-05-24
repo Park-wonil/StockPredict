@@ -66,26 +66,59 @@ cd /Users/wonilpark/StockPredict
 
 이 스크립트는 실행 중 시스템 idle sleep, display sleep, disk sleep, user inactivity sleep을 억제합니다. 다만 macOS는 덮개를 닫으면 하드웨어 잠자기를 우선 적용할 수 있으므로, 덮개를 닫고 계속 돌리려면 전원 어댑터 연결과 외부 모니터/키보드/마우스를 사용하는 클램쉘 모드가 필요합니다.
 
+## macOS 자동 시작/재시작 등록
+
+로그인 후 자동으로 통합 UI와 자동매매 스케줄러를 실행하고, 프로세스가 죽으면 `launchd`가 재시작하게 하려면 LaunchAgent를 등록합니다.
+
+모의투자 주문까지 허용:
+
+```bash
+cd /Users/wonilpark/StockPredict
+./scripts/install_macos_autotrader_launch_agent.sh --paper-orders
+```
+
+DRY-RUN으로만 실행:
+
+```bash
+cd /Users/wonilpark/StockPredict
+./scripts/install_macos_autotrader_launch_agent.sh --dry-run
+```
+
+상태/로그 확인:
+
+```bash
+./scripts/status_macos_autotrader_launch_agent.sh
+tail -f logs/autotrader.launchd.out.log
+```
+
+자동 시작 해제:
+
+```bash
+./scripts/uninstall_macos_autotrader_launch_agent.sh
+```
+
+주의: LaunchAgent와 `caffeinate`는 프로세스 종료와 일반 절전은 방지하지만, 맥북 덮개를 닫아 하드웨어 잠자기에 들어가면 장중 실행이 멈출 수 있습니다. 덮고 운용하려면 전원 연결 + 외부 모니터/키보드/마우스의 클램쉘 모드가 필요합니다. 확실한 장중 무인 운용은 맥북보다 항상 켜진 Mac mini, 서버, VPS가 더 안전합니다.
+
 대시보드 기본 주소:
 
 ```text
-http://127.0.0.1:8765
+http://127.0.0.1:8080
 ```
 
-해당 포트가 이미 사용 중이면 `8766`, `8767`처럼 다음 포트로 자동 변경됩니다. 실제 사용 주소는 실행 로그에 출력됩니다.
+해당 포트가 이미 사용 중이면 기존 로컬 대시보드 서버를 종료하고 같은 8080 포트로 다시 실행합니다.
 
 ## 대시보드만 실행
 
 로컬 서버:
 
 ```bash
-python3 main.py --dashboard-server --dashboard-port 8766
+python3 main.py --dashboard-server --dashboard-port 8080
 ```
 
 브라우저에서 엽니다:
 
 ```text
-http://127.0.0.1:8766
+http://127.0.0.1:8080
 ```
 
 정적 HTML만 생성:

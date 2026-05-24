@@ -19,7 +19,10 @@ _OPS_PASSTHROUGH_FLAGS = {
     "--validate-realtime",
     "--ai-committee",
     "--ai-candidates",
+    "--ai-cost-plan",
     "--scan-once",
+    "--offhours-prepare",
+    "--ops-diagnose",
     "--quant-optimize",
     "--quant-walkforward",
 }
@@ -33,6 +36,26 @@ def _delegate_ops_cli_if_needed(argv: list[str]) -> None:
         return
     bot_main = Path(__file__).resolve().parent / "trading_bot" / "main.py"
     os.execv(sys.executable, [sys.executable, str(bot_main), *argv])
+
+
+def _realtime_validation_result(
+    counts: dict[str, int],
+    expected: dict[str, int],
+    error: str = "",
+) -> tuple[bool, list[str]]:
+    """Compatibility export for tests that import root main.py."""
+    reasons: list[str] = []
+    if error:
+        reasons.append(error)
+    if counts.get("trade", 0) < expected.get("trade", 0):
+        reasons.append(
+            f"trade events {counts.get('trade', 0)} < {expected.get('trade', 0)}"
+        )
+    if counts.get("orderbook", 0) < expected.get("orderbook", 0):
+        reasons.append(
+            f"orderbook events {counts.get('orderbook', 0)} < {expected.get('orderbook', 0)}"
+        )
+    return not reasons, reasons
 
 
 def main():
@@ -220,11 +243,20 @@ def _run_web_server(
     run_scheduler: bool = False,
     paper_orders: bool = False,
 ) -> None:
-    from web_app import app, start_ops_dashboard
+    from web_app import app, ensure_fixed_local_port, start_ops_dashboard
 
-    ops_url = start_ops_dashboard(
+    os.environ["PORT"] = str(port)
+    os.environ["OPS_RUN_ALL"] = "true" if run_scheduler else "false"
+    os.environ["OPS_PAPER_ORDERS"] = "true" if paper_orders else "false"
+    os.environ["OPS_DASHBOARD_PORT"] = str(ops_port)
+
+    internal_ops_port = ops_port
+    if internal_ops_port == port:
+        internal_ops_port = 8765 if port != 8765 else 8766
+
+    start_ops_dashboard(
         host="127.0.0.1",
-        preferred_port=ops_port,
+        preferred_port=internal_ops_port,
         run_scheduler=run_scheduler,
         paper_orders=paper_orders,
     )
@@ -237,11 +269,12 @@ def _run_web_server(
     print("═" * 64)
     print("  StockPredict 통합 웹")
     print(f"  통합 UI: http://localhost:{port}")
-    print(f"  자동매매 대시보드: {ops_url}")
+    print(f"  자동매매 대시보드: http://localhost:{port}/ops")
     print(f"  운영 모드: {ops_mode} | {order_mode}")
     print("  AI 라운드테이블과 운영 대시보드를 한 화면에서 확인합니다.")
     print("═" * 64)
     print()
+    ensure_fixed_local_port(host, port)
     app.run(debug=False, threaded=True, host=host, port=port)
 
 

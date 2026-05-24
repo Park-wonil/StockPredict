@@ -1,9 +1,9 @@
-"""성과 지표 계산: CAGR, MDD, Sharpe, Sortino, Win Rate, Profit Factor, Monte Carlo."""
+"""성과 지표 계산: CAGR, MDD, Sharpe, Sortino, CVaR, Calmar, Omega, Monte Carlo."""
 from __future__ import annotations
 
 import math
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import List
 
 from src.backtest.models import BacktestResult, DailySnapshot, Trade
@@ -31,6 +31,9 @@ class MonteCarloResult:
     actual_return_percentile: float  # 높을수록 시계열 구조가 유리 (알파 존재 가능성)
     prob_positive: float             # 랜덤 순서에서 수익 발생 확률
     prob_outperform_actual: float    # 랜덤이 실제보다 좋을 확률 (낮을수록 전략 우월)
+    # CVaR 분포 (시뮬레이션 경로별 CVaR 95% 기준)
+    cvar_p50: float = 0.0            # Monte Carlo CVaR 중앙값 (%)
+    cvar_p95: float = 0.0            # Monte Carlo CVaR 95th pct — 극단 시나리오 (%)
 
 
 def monte_carlo_simulation(
@@ -60,6 +63,7 @@ def monte_carlo_simulation(
 
     sim_mdds: list[float] = []
     sim_returns: list[float] = []
+    sim_cvars: list[float] = []  # 경로별 일별 수익률 CVaR 95%
 
     rng = random.Random(42)  # 재현 가능성
     for _ in range(n_sims):
@@ -68,7 +72,10 @@ def monte_carlo_simulation(
         equity = initial_capital
         peak = equity
         max_dd = 0.0
+        daily_path_returns: list[float] = []
         for pnl in shuffled:
+            r = pnl / max(equity, 1.0)
+            daily_path_returns.append(r)
             equity += pnl
             if equity > peak:
                 peak = equity
@@ -77,9 +84,17 @@ def monte_carlo_simulation(
                 max_dd = dd
         sim_mdds.append(max_dd)
         sim_returns.append((equity - initial_capital) / initial_capital * 100)
+        # CVaR 95%: 최악 5% 수익률의 평균
+        if daily_path_returns:
+            sorted_r = sorted(daily_path_returns)
+            tail_n = max(1, int(0.05 * len(sorted_r)))
+            sim_cvars.append(-sum(sorted_r[:tail_n]) / tail_n * 100)
+        else:
+            sim_cvars.append(0.0)
 
     sim_mdds.sort()
     sim_returns.sort()
+    sim_cvars.sort()
 
     n = len(sim_mdds)
 
@@ -108,6 +123,8 @@ def monte_carlo_simulation(
         actual_return_percentile=round(actual_pct, 2),
         prob_positive=round(prob_pos, 4),
         prob_outperform_actual=round(prob_out, 4),
+        cvar_p50=_pct(sim_cvars, 50),
+        cvar_p95=_pct(sim_cvars, 95),
     )
 
 
@@ -134,7 +151,70 @@ def compute_metrics(result: BacktestResult) -> BacktestResult:
     result.max_consecutive_losses = _max_consecutive_losses(trades)
     result.exposure_pct = _exposure(snapshots)
 
+    # 고급 리스크 지표
+    _, cvar = compute_cvar(daily_returns)
+    result.cvar_pct = cvar
+    result.calmar_ratio = compute_calmar_ratio(result.cagr_pct or 0.0, result.mdd_pct or 0.0)
+    result.omega_ratio = compute_omega_ratio(daily_returns)
+
     return result
+
+
+# ── 고급 리스크 지표 ─────────────────────────────────────────────────────────────
+
+def compute_cvar(
+    daily_returns: List[float],
+    *,
+    confidence: float = 0.95,
+) -> tuple:
+    """
+    Historical VaR 와 CVaR(Expected Shortfall)를 계산한다.
+
+    Args:
+        daily_returns: 일별 수익률 리스트 (소수 단위, 예: 0.01 = 1% 수익).
+        confidence:    신뢰수준 (기본 0.95 = 95%).
+
+    Returns:
+        (var_pct, cvar_pct) — 두 값 모두 양수 표시 손실(%단위).
+        예: (2.5, 4.1) → VaR 95%=2.5%, CVaR 95%=4.1%.
+        데이터 부족(<10개)이면 (0.0, 0.0) 반환.
+    """
+    if len(daily_returns) < 10:
+        return (0.0, 0.0)
+
+    sorted_r = sorted(daily_returns)
+    tail_n = max(1, int((1.0 - confidence) * len(sorted_r)))
+
+    var_raw = -sorted_r[tail_n - 1]
+    tail = sorted_r[:tail_n]
+    cvar_raw = -sum(tail) / len(tail)
+
+    return (round(var_raw * 100, 4), round(cvar_raw * 100, 4))
+
+
+def compute_calmar_ratio(cagr_pct: float, mdd_pct: float) -> float:
+    """Calmar Ratio = CAGR / MDD. MDD 0이면 0 반환."""
+    if mdd_pct <= 0:
+        return 0.0
+    return round(cagr_pct / mdd_pct, 4)
+
+
+def compute_omega_ratio(
+    daily_returns: List[float],
+    threshold: float = 0.0,
+) -> float:
+    """
+    Omega Ratio = Σmax(r−t,0) / Σmax(t−r,0).
+
+    threshold=0.0 이면 손익분기 기준. 1.0 초과 시 임계 초과 수익이 미달 손실보다 많음.
+    """
+    if not daily_returns:
+        return 0.0
+    gains = sum(max(r - threshold, 0.0) for r in daily_returns)
+    losses = sum(max(threshold - r, 0.0) for r in daily_returns)
+    if losses < 1e-15:
+        return 999.0 if gains > 0 else 1.0
+    return round(gains / losses, 4)
 
 
 # ── 내부 계산 함수 ─────────────────────────────────────────────────────────────

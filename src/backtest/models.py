@@ -64,6 +64,10 @@ class BacktestResult:
     exposure_pct: Optional[float] = None
     avg_trade_pnl_pct: Optional[float] = None
     max_consecutive_losses: Optional[int] = None
+    # ── 고급 리스크 지표 (compute_metrics에서 채워짐) ─────────────────────────
+    cvar_pct: Optional[float] = None          # CVaR 95% (Expected Shortfall), 양수 = 손실
+    calmar_ratio: Optional[float] = None      # CAGR / MDD
+    omega_ratio: Optional[float] = None       # Ω(0) — 손익분기 초과 수익 비율
 
     @property
     def total_trades(self) -> int:

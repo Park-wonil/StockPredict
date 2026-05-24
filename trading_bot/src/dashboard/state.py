@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
+import importlib.util
+import json
 import os
+from pathlib import Path
 from typing import Any
 
 from config import cfg
@@ -218,6 +221,11 @@ def build_dashboard_state(store: EventStore | None = None) -> dict[str, Any]:
     latest_buy_skip = _first_or_none(store.latest(limit=1, event_type="buy_skip"))
     latest_risk_assessment = _first_or_none(store.latest(limit=1, event_type="risk_assessment"))
     latest_order_unfilled = _first_or_none(store.latest(limit=1, event_type="order_unfilled"))
+    latest_order = _first_or_none(store.latest(limit=1, event_type="order"))
+    latest_broker_order = _first_or_none(store.latest(limit=1, event_type="broker_order"))
+    latest_trade_decision = _first_or_none(store.latest(limit=1, event_type="trade_decision"))
+    latest_offhours_status = _first_or_none(store.latest(limit=1, event_type="offhours_status"))
+    latest_offhours_plan = _first_or_none(store.latest(limit=1, event_type="offhours_plan"))
     next_actions = _next_actions(
         modes=modes,
         latest_kis_check=latest_kis_check,
@@ -233,6 +241,7 @@ def build_dashboard_state(store: EventStore | None = None) -> dict[str, Any]:
     market_analysis = _safe_market_analysis()
     macro           = _safe_macro()
     news_digest     = _safe_news_digest()
+    quant_maturity = _quant_maturity(counts, latest_kis_check, latest_ws_status)
 
     return {
         "generated_at": datetime.now().isoformat(timespec="seconds"),
@@ -268,6 +277,23 @@ def build_dashboard_state(store: EventStore | None = None) -> dict[str, Any]:
             "tranche1_ratio": cfg.TRANCHE1_RATIO,
             # ── 신호 품질 게이트 ─────────────────────────────────────────────
             "min_signal_score": cfg.MIN_SIGNAL_SCORE,
+            # ── 로컬 팩터 점수화 ─────────────────────────────────────────────
+            "use_factor_scoring": cfg.USE_FACTOR_SCORING,
+            "factor_score_weight": cfg.FACTOR_SCORE_WEIGHT,
+            "min_factor_score": cfg.MIN_FACTOR_SCORE,
+            "factor_block_below_min": cfg.FACTOR_BLOCK_BELOW_MIN,
+            # ── 포트폴리오 비중·체결 품질 ─────────────────────────────────
+            "use_portfolio_sizing": cfg.USE_PORTFOLIO_SIZING,
+            "sizing_max_single_position_pct": cfg.SIZING_MAX_SINGLE_POSITION_PCT,
+            "sizing_max_sector_pct": cfg.SIZING_MAX_SECTOR_PCT,
+            "sizing_max_order_cash_pct": cfg.SIZING_MAX_ORDER_CASH_PCT,
+            "sizing_max_order_volume_ratio": cfg.SIZING_MAX_ORDER_VOLUME_RATIO,
+            "use_execution_quality": cfg.USE_EXECUTION_QUALITY,
+            "execution_quality_reduce_below": cfg.EXECUTION_QUALITY_REDUCE_BELOW,
+            "execution_quality_reduce_mult": cfg.EXECUTION_QUALITY_REDUCE_MULT,
+            "use_data_quality_guard": cfg.USE_DATA_QUALITY_GUARD,
+            "data_max_staleness_min": cfg.DATA_MAX_STALENESS_MIN,
+            "data_min_trading_value_krw": cfg.DATA_MIN_TRADING_VALUE_KRW,
             # ── Kelly Criterion ──────────────────────────────────────────────
             "kelly_min_trades": cfg.KELLY_MIN_TRADES,
             "kelly_fraction_default": cfg.KELLY_FRACTION_DEFAULT,
@@ -282,6 +308,8 @@ def build_dashboard_state(store: EventStore | None = None) -> dict[str, Any]:
             "max_analyses_per_day": cfg.AI_MAX_ANALYSES_PER_DAY,
             "reanalyze_cooldown_min": cfg.AI_REANALYZE_COOLDOWN_MIN,
             "require_strategy_candidate": cfg.AI_REQUIRE_STRATEGY_CANDIDATE,
+            "use_ai_trade_confirm": cfg.USE_AI_TRADE_CONFIRM,
+            "ai_trade_confirm_can_block": cfg.AI_TRADE_CONFIRM_CAN_BLOCK,
             "latest_strategy_signal": latest_strategy_signal,
         },
         "risk": {
@@ -295,16 +323,29 @@ def build_dashboard_state(store: EventStore | None = None) -> dict[str, Any]:
         "events": recent_events,
         "event_counts": counts,
         "buy_diagnostics": {
+            "latest_strategy_signal": latest_strategy_signal,
+            "latest_offhours_status": latest_offhours_status,
+            "latest_offhours_plan": latest_offhours_plan,
             "latest_skip": latest_buy_skip,
             "latest_risk_assessment": latest_risk_assessment,
             "latest_order_unfilled": latest_order_unfilled,
+            "latest_order": latest_order,
+            "latest_broker_order": latest_broker_order,
+            "latest_trade_decision": latest_trade_decision,
             "skip_count": counts.get("buy_skip", 0),
             "risk_assessment_count": counts.get("risk_assessment", 0),
+            "trade_decision_count": counts.get("trade_decision", 0),
             "unfilled_count": counts.get("order_unfilled", 0),
             "last_blocking_reason": _buy_blocking_reason(
+                latest_strategy_signal,
                 latest_buy_skip,
                 latest_risk_assessment,
                 latest_order_unfilled,
+                latest_order,
+                latest_broker_order,
+                latest_offhours_status,
+                latest_offhours_plan,
+                latest_trade_decision=latest_trade_decision,
             ),
         },
         "realtime": {
@@ -338,9 +379,10 @@ def build_dashboard_state(store: EventStore | None = None) -> dict[str, Any]:
                 "real_trading_requirement": "검증 게이트 통과와 KIS_ALLOW_REAL_TRADING=true 필요",
             },
         },
+        "quant_maturity": quant_maturity,
         "operational_status": {
-            "progress_pct": 99,
-            "phase": "퀀트 전문가 등급 III: Monte Carlo 강건성·섹터 로테이션·VWAP 필터·변동성 Kelly 완비",
+            "progress_pct": quant_maturity["code_maturity_pct"],
+            "phase": quant_maturity["phase"],
             "blocking_issue": _blocking_issue(latest_kis_check),
             "next_actions": next_actions,
         },
@@ -443,12 +485,143 @@ def _orders_panel_status(
     return "주문 없음"
 
 
+def _quant_maturity(
+    counts: dict[str, int],
+    latest_kis_check: dict[str, Any] | None,
+    latest_ws_status: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Quant-trader maturity score from implemented controls.
+
+    ``code_maturity_pct`` measures implemented local quant architecture.
+    ``live_readiness_pct`` is lower until live broker/data checks are fresh.
+    """
+    validation_ok = _has_non_dry_validation_artifact()
+    realtime_validated = bool(
+        latest_ws_status
+        or counts.get("realtime_trade")
+        or counts.get("realtime_orderbook")
+    )
+    checks = [
+        ("top300_universe", 8, cfg.UNIVERSE_NAME == "KRX_TRADING_VALUE_TOP300" and cfg.UNIVERSE_SIZE >= 300),
+        ("factor_scoring", 10, cfg.USE_FACTOR_SCORING and _module_available("src.market.factors")),
+        ("regime_signal_engine", 10, _module_available("src.trading.regime")),
+        ("risk_engine", 12, _module_available("src.risk.engine")),
+        ("portfolio_sizing", 10, cfg.USE_PORTFOLIO_SIZING and _module_available("src.portfolio.sizing")),
+        ("execution_quality", 9, cfg.USE_EXECUTION_QUALITY and _module_available("src.execution.quality")),
+        ("data_quality_guard", 9, cfg.USE_DATA_QUALITY_GUARD and _module_available("src.trading.data_quality")),
+        ("trade_decision_audit", 8, bool(counts.get("trade_decision"))),
+        ("walkforward_montecarlo_validation", 12, validation_ok),
+        ("ai_cost_governance", 5, cfg.AI_REQUIRE_STRATEGY_CANDIDATE and cfg.AI_MAX_ANALYSES_PER_DAY <= 10),
+        ("dashboard_diagnostics", 4, _module_available("scripts.ops_diagnose")),
+        ("realtime_parsing", 3, realtime_validated),
+    ]
+    code_score = sum(weight for _, weight, passed in checks if passed)
+
+    live_score = code_score
+    kis_ok = bool(latest_kis_check and latest_kis_check.get("payload", {}).get("ok") is True)
+    if not kis_ok:
+        live_score -= 8
+    if not latest_ws_status and not counts.get("realtime_trade") and not counts.get("realtime_orderbook"):
+        live_score -= 5
+    if not counts.get("strategy_signal"):
+        live_score -= 4
+    if not counts.get("trade_decision"):
+        live_score -= 3
+
+    missing = [name for name, _, passed in checks if not passed]
+    if not kis_ok:
+        missing.append("kis_live_check")
+    if not latest_ws_status and not counts.get("realtime_trade") and not counts.get("realtime_orderbook"):
+        missing.append("realtime_market_validation")
+
+    code_score = int(max(0, min(100, code_score)))
+    live_score = int(max(0, min(100, live_score)))
+    if code_score >= 95:
+        phase = "퀀트 전문가급 95%+: 로컬 퀀트 자동매매·리스크·사이징·체결품질·검증 게이트 연결"
+    elif code_score >= 85:
+        phase = "퀀트 전문가급 진입: 검증·운영 안정화 보강 단계"
+    else:
+        phase = "퀀트 기반 구축 단계"
+    return {
+        "code_maturity_pct": code_score,
+        "live_readiness_pct": live_score,
+        "target_code_maturity_pct": 95,
+        "phase": phase,
+        "checks": [
+            {"key": name, "weight": weight, "passed": passed}
+            for name, weight, passed in checks
+        ],
+        "missing": missing[:8],
+    }
+
+
+def _module_available(module_name: str) -> bool:
+    try:
+        return importlib.util.find_spec(module_name) is not None
+    except (ImportError, ValueError, AttributeError):
+        return False
+
+
+def _has_non_dry_validation_artifact() -> bool:
+    """Return true only for a real validation artifact, not dry-run smoke output."""
+    reports_dir = Path(__file__).resolve().parents[3] / "reports" / "quant"
+    if not reports_dir.exists():
+        return False
+    for path in reports_dir.glob("paper_approved_params_*.json"):
+        if "[DRY]" in path.name:
+            continue
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if payload.get("approval_status") in {"APPROVED", "REJECTED"}:
+            return True
+    return False
+
+
 def _buy_blocking_reason(
+    latest_strategy_signal: dict[str, Any] | None,
     latest_buy_skip: dict[str, Any] | None,
     latest_risk_assessment: dict[str, Any] | None,
     latest_order_unfilled: dict[str, Any] | None,
+    latest_order: dict[str, Any] | None = None,
+    latest_broker_order: dict[str, Any] | None = None,
+    latest_offhours_status: dict[str, Any] | None = None,
+    latest_offhours_plan: dict[str, Any] | None = None,
+    latest_trade_decision: dict[str, Any] | None = None,
 ) -> str:
-    candidates = [row for row in (latest_buy_skip, latest_risk_assessment, latest_order_unfilled) if row]
+    signal_id = (latest_strategy_signal or {}).get("id", 0)
+    if latest_offhours_plan and latest_offhours_plan.get("id", 0) > signal_id:
+        payload = latest_offhours_plan.get("payload", {})
+        count = int(payload.get("candidate_count") or 0)
+        next_start = payload.get("next_buy_start") or "다음 정규장"
+        return f"장외 준비 완료: 후보 {count}개, 매수 가능 시작 {next_start}"
+    if latest_offhours_status and latest_offhours_status.get("id", 0) > signal_id:
+        payload = latest_offhours_status.get("payload", {})
+        phase = payload.get("phase") or payload.get("market_phase") or "장외"
+        return f"장외 상태: {phase} - 정규장 매수 대기"
+
+    downstream = [
+        row for row in (
+            latest_buy_skip,
+            latest_risk_assessment,
+            latest_order_unfilled,
+            latest_order,
+            latest_broker_order,
+            latest_trade_decision,
+        )
+        if row and row.get("id", 0) > signal_id
+    ]
+    if not downstream and latest_strategy_signal:
+        payload = latest_strategy_signal.get("payload", {})
+        candidate_count = int(payload.get("candidate_count") or 0)
+        if candidate_count > 0:
+            if not _event_in_buy_window(latest_strategy_signal):
+                return "후보는 생성됐지만 매수 가능 시간대 밖의 스캔"
+            return "후보 생성 후 매수 평가/주문 기록 없음"
+        return "최근 스캔에서 최종 후보 없음"
+
+    candidates = downstream
     if not candidates:
         return "최근 매수 진단 기록 없음"
     latest = max(candidates, key=lambda row: row.get("id", 0))
@@ -465,7 +638,35 @@ def _buy_blocking_reason(
         ticker = payload.get("ticker", "")
         status = payload.get("status", "UNKNOWN")
         return f"{ticker} 미체결/취소: {status}".strip()
+    if latest.get("event_type") in {"order", "broker_order"}:
+        ticker = payload.get("ticker", "")
+        status = payload.get("status") or payload.get("rt_cd") or "RECORDED"
+        return f"{ticker} 주문 기록: {status}".strip()
+    if latest.get("event_type") == "trade_decision":
+        ticker = payload.get("ticker", "")
+        action = payload.get("action", "UNKNOWN")
+        final_qty = payload.get("final_qty", 0)
+        conviction = payload.get("conviction_score")
+        blockers = payload.get("blockers") or []
+        warnings = payload.get("warnings") or []
+        if payload.get("is_actionable") is True:
+            return f"{ticker} 최종 의사결정 {action}: {final_qty}주 가능, 확신도 {conviction}".strip()
+        if blockers:
+            return f"{ticker} 최종 의사결정 차단: {', '.join(map(str, blockers[:3]))}".strip()
+        if warnings:
+            return f"{ticker} 최종 의사결정 보류: {', '.join(map(str, warnings[:3]))}".strip()
+        return f"{ticker} 최종 의사결정 {action}: 주문 보류".strip()
     return "최근 매수 진단 기록 확인 필요"
+
+
+def _event_in_buy_window(event: dict[str, Any] | None) -> bool:
+    if not event:
+        return False
+    try:
+        created = datetime.fromisoformat(str(event.get("created_at", "")))
+    except ValueError:
+        return False
+    return time(9, 0) <= created.time() <= time(15, 0)
 
 
 def _kis_error_hint(event: dict[str, Any] | None) -> str:
