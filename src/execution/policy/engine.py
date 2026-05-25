@@ -139,18 +139,10 @@ class AdaptiveExecutionPolicyEngine:
 
         spread_bps = _extract_spread(orderbook)
         depth_ratio = _safe_float((orderbook or {}).get("depth_ratio"))
+        best_bid = _safe_float((orderbook or {}).get("best_bid"))
+        best_ask = _safe_float((orderbook or {}).get("best_ask"))
 
-        # ── 1. OpeningAuctionGuard
-        guard = self._ob_guard.check(
-            order_type=request.order_type,
-            side=request.side,
-            orderbook=orderbook,
-            vi_active=vi_active,
-        )
-        if not guard.allowed:
-            blocking_rules.append(guard.reason)
-
-        # ── 2. Regime 분류
+        # ── 1. Regime 분류 (guard에 전달하기 위해 먼저 실행)
         regime = self._regime.classify(
             ticker=request.ticker,
             current_spread_bps=spread_bps,
@@ -158,8 +150,20 @@ class AdaptiveExecutionPolicyEngine:
         )
         self._emit_regime_event(request.ticker, regime)
 
-        if not REGIME_TRADEABLE.get(regime, True):
+        # unknown regime은 False(차단)로 처리 — default=True는 false allow 위험
+        if not REGIME_TRADEABLE.get(regime, False):
             blocking_rules.append(f"REGIME_NOT_TRADEABLE:{regime}")
+
+        # ── 2. OpeningAuctionGuard (regime 포함 전달)
+        guard = self._ob_guard.check(
+            order_type=request.order_type,
+            side=request.side,
+            orderbook=orderbook,
+            vi_active=vi_active,
+            regime=regime,
+        )
+        if not guard.allowed:
+            blocking_rules.append(guard.reason)
 
         # ── 3. LiquidityCollapseDetector
         collapse = self._lcd.detect(
@@ -174,41 +178,40 @@ class AdaptiveExecutionPolicyEngine:
         ticker_ts = self._scoring.score(request.ticker)
         ticker_score = ticker_ts.total
         if ticker_ts.verdict == "BLOCK":
-            blocking_rules.append(f"TICKER_SCORE_BLOCK:{ticker_score:.0f}")
+            blocking_rules.append("TICKER_SCORE_BLOCK")
         elif ticker_ts.verdict == "WARN":
-            warning_rules.append(f"TICKER_SCORE_WARN:{ticker_score:.0f}")
+            warning_rules.append("TICKER_SCORE_WARN")
 
         # ── 5. Toxicity
         tox: ToxicityResult = self._toxicity.score(
             request.ticker, orderbook=orderbook, regime=regime
         )
         if tox.is_toxic:
-            blocking_rules.append(f"TOXICITY_HIGH:{tox.aggregate:.0f}")
+            blocking_rules.append("TOXICITY_HIGH")
         elif tox.aggregate >= 25.0:
-            warning_rules.append(f"TOXICITY_MEDIUM:{tox.aggregate:.0f}")
+            warning_rules.append("TOXICITY_MEDIUM")
 
         # ── 6. Threshold 기반 스프레드 점검
         ts = self._thresholds.get(request.ticker)
         if spread_bps is not None:
             sv = ts.spread_verdict(spread_bps)
             if sv == "BLOCK":
-                blocking_rules.append(f"SPREAD_BLOCK:{spread_bps:.1f}bps")
+                blocking_rules.append("SPREAD_BLOCK")
             elif sv == "WARN":
-                warning_rules.append(f"SPREAD_WARN:{spread_bps:.1f}bps")
+                warning_rules.append("SPREAD_WARN")
 
-        # ── 6b. LIMIT_ONLY 룰: 스프레드 WARN이면 지정가 강제
+        # ── 6b. LIMIT_ONLY 룰
         limit_only_rules: list[str] = []
         if spread_bps is not None and ts.spread_verdict(spread_bps) == "WARN":
             if request.order_type == "MARKET":
-                limit_only_rules.append(f"SPREAD_WARN_LIMIT_ONLY:{spread_bps:.1f}bps")
-        # toxicity MEDIUM + market order → LIMIT_ONLY
+                limit_only_rules.append("SPREAD_WARN_LIMIT_ONLY")
         if tox.aggregate >= 25.0 and request.order_type == "MARKET" and not blocking_rules:
-            limit_only_rules.append(f"TOXICITY_MEDIUM_LIMIT_ONLY:{tox.aggregate:.0f}")
+            limit_only_rules.append("TOXICITY_MEDIUM_LIMIT_ONLY")
 
-        # THROTTLE 룰: ticker WARN + slippage 상승
+        # ── 6c. THROTTLE 룰
         throttle_rules: list[str] = []
-        if ticker_ts.verdict == "WARN" and not blocking_rules and not limit_only_rules:
-            throttle_rules.append(f"TICKER_WARN_THROTTLE:{ticker_score:.0f}")
+        if ticker_ts.verdict == "WARN" and not blocking_rules:
+            throttle_rules.append("TICKER_WARN_THROTTLE")
 
         # ── 7. Toxicity 이벤트 저장
         if tox.is_toxic or tox.aggregate >= 25.0:
@@ -248,7 +251,14 @@ class AdaptiveExecutionPolicyEngine:
             warning_rules=warning_rules + limit_only_rules + throttle_rules,
         )
 
-        self._persist_decision(result, policy_mode=self._policy_mode)
+        self._persist_decision(
+            result,
+            policy_mode=self._policy_mode,
+            threshold_set=ts,
+            best_bid=best_bid,
+            best_ask=best_ask,
+            depth_ratio=depth_ratio,
+        )
 
         _log.info(
             "[POLICY] %s %s %s qty=%d verdict=%s regime=%s tox=%.1f ticker_score=%.1f",
@@ -275,6 +285,10 @@ class AdaptiveExecutionPolicyEngine:
     ) -> tuple[str, str]:
         if blocking:
             return VERDICT_REJECT, "; ".join(blocking)
+        # LIMIT_ONLY + THROTTLE 동시 발생 → THROTTLE 우선
+        # (THROTTLE은 qty 축소 + LIMIT 변환 모두 포함)
+        if limit_only and throttle:
+            return VERDICT_THROTTLE, "; ".join(throttle + limit_only)
         if limit_only:
             return VERDICT_LIMIT_ONLY, "; ".join(limit_only)
         if throttle:
@@ -341,7 +355,34 @@ class AdaptiveExecutionPolicyEngine:
         except Exception as e:
             _log.debug("[POLICY] toxicity event persist failed: %s", e)
 
-    def _persist_decision(self, r: PolicyDecisionResult, *, policy_mode: str) -> None:
+    def _persist_decision(
+        self,
+        r: PolicyDecisionResult,
+        *,
+        policy_mode: str,
+        threshold_set=None,
+        best_bid: Optional[float] = None,
+        best_ask: Optional[float] = None,
+        depth_ratio: Optional[float] = None,
+    ) -> None:
+        threshold_snapshot: Optional[str] = None
+        if threshold_set is not None:
+            try:
+                threshold_snapshot = json.dumps({
+                    "slippage_warn_bps":  threshold_set.slippage_warn_bps,
+                    "slippage_block_bps": threshold_set.slippage_block_bps,
+                    "spread_warn_bps":    threshold_set.spread_warn_bps,
+                    "spread_block_bps":   threshold_set.spread_block_bps,
+                    "latency_warn_ms":    threshold_set.latency_warn_ms,
+                    "latency_block_ms":   threshold_set.latency_block_ms,
+                    "partial_fill_warn":  threshold_set.partial_fill_warn,
+                    "partial_fill_block": threshold_set.partial_fill_block,
+                    "n_fills":            threshold_set.n_fills,
+                    "calibrated_at":      threshold_set.calibrated_at,
+                }, ensure_ascii=False)
+            except Exception:
+                pass
+
         try:
             with SessionLocal() as sess:
                 rec = PolicyDecision(
@@ -364,6 +405,10 @@ class AdaptiveExecutionPolicyEngine:
                     strategy_id=None,
                     decided_at=r.decided_at,
                     created_at=r.decided_at,
+                    threshold_snapshot=threshold_snapshot,
+                    best_bid_at_decision=best_bid,
+                    best_ask_at_decision=best_ask,
+                    depth_ratio_at_decision=depth_ratio,
                 )
                 sess.add(rec)
                 sess.commit()

@@ -36,10 +36,19 @@ class PartialFillState:
         return round(total_value / total_qty, 2) if total_qty else None
 
     def apply_fill(self, qty: int, price: float) -> str:
-        """체결 적용. 반환값: 새 status."""
+        """체결 적용. 반환값: 새 status.
+
+        Idempotency guard: 동일 (qty, price) 조합이 직전 fill과 동일하면 중복으로 간주하고 무시.
+        완전한 멱등성이 아니라 "연속 동일 fill" 방어이므로 broker 재전송 시나리오 커버.
+        """
         with self._lock:
             if self.is_complete:
                 return self.status
+            # Duplicate guard: same qty+price as the immediately preceding fill
+            if self.fills:
+                last = self.fills[-1]
+                if last["qty"] == qty and abs(last["price"] - price) < 1.0:
+                    return self.status  # idempotent — skip duplicate
             self.filled_qty += qty
             self.fills.append({
                 "qty": qty,

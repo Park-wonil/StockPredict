@@ -62,11 +62,27 @@ class OpeningAuctionGuard:
         order_type: str,                     # "MARKET" / "LIMIT"
         side: str,
         orderbook: Optional[dict[str, Any]] = None,
-        regime: str = "NORMAL",
+        regime: str = "NORMAL",              # engine.py에서 classify 후 전달
         vi_active: bool = False,
     ) -> GuardResult:
         now_kst = datetime.now(_KST)
         hm = (now_kst.hour, now_kst.minute)
+
+        # ── VI 발동 중 (regime 체크 먼저 — vi_active 플래그보다 넓은 커버리지)
+        if vi_active or regime == "VI_HEAVY":
+            return GuardResult(
+                allowed=False,
+                reason="VI_ACTIVE_BLOCKED",
+                detail=f"VI 발동 중 (regime={regime}) — 체결 불확실성 높음",
+            )
+
+        # ── 변동성 확대 regime 시 시장가 차단
+        if regime == "VOLATILITY_EXPANSION" and order_type == "MARKET":
+            return GuardResult(
+                allowed=False,
+                reason="VOLATILITY_EXPANSION_MARKET_BLOCKED",
+                detail=f"변동성 확대 구간 시장가 주문 차단 (regime={regime})",
+            )
 
         # ── 개장 직후 시장가 차단
         if hm < _OPENING_END_HM and order_type == "MARKET":
@@ -74,14 +90,6 @@ class OpeningAuctionGuard:
                 allowed=False,
                 reason="OPENING_MARKET_ORDER_BLOCKED",
                 detail=f"시장가 주문 개장 직후({now_kst.strftime('%H:%M')} KST) 차단 — 동시호가 직후 슬리피지 위험",
-            )
-
-        # ── VI 발동 중
-        if vi_active or regime == "VI_HEAVY":
-            return GuardResult(
-                allowed=False,
-                reason="VI_ACTIVE_BLOCKED",
-                detail="VI 발동 중 — 체결 불확실성 높음",
             )
 
         # ── 호가 기반 검사

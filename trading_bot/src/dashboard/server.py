@@ -14,7 +14,7 @@ import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from src.dashboard.html import render_dashboard
 from src.dashboard.state import build_dashboard_state
@@ -99,7 +99,7 @@ def _build_positions_payload() -> dict[str, Any]:
 class DashboardRequestHandler(BaseHTTPRequestHandler):
     server_version = "StockPredictDashboard/0.1"
 
-    _JSON_PATHS = {"/api/state", "/api/positions", "/health"}
+    _JSON_PATHS = {"/api/state", "/api/positions", "/api/daily-report", "/health"}
     _HTML_PATHS = {"/", "/dashboard"}
 
     def do_HEAD(self) -> None:  # noqa: N802 - stdlib handler API
@@ -114,7 +114,8 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         self.send_error(404, "Not Found")
 
     def do_GET(self) -> None:  # noqa: N802 - stdlib handler API
-        path = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        path = parsed.path
         try:
             if path in ("/", "/dashboard"):
                 self._send_html(render_dashboard(build_dashboard_state()))
@@ -124,6 +125,11 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/positions":
                 self._send_json(_build_positions_payload())
+                return
+            if path == "/api/daily-report":
+                query = parse_qs(parsed.query)
+                date = (query.get("date") or [""])[0] or None
+                self._send_json(_build_daily_report_payload(date))
                 return
             if path == "/health":
                 self._send_json({"status": "ok"})
@@ -157,6 +163,36 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(encoded)))
         self.end_headers()
         self.wfile.write(encoded)
+
+
+def _build_daily_report_payload(report_date: str | None = None) -> dict[str, Any]:
+    errors: list[str] = []
+    execution_report: dict[str, Any] = {}
+    execution_report_text = ""
+
+    try:
+        from src.execution.telemetry.report import DailyExecutionReportGenerator
+
+        gen = DailyExecutionReportGenerator()
+        report = gen.generate(report_date or _today_kst())
+        execution_report = json.loads(report.to_json())
+        execution_report_text = report.to_text()
+        report_date = report.date_str
+    except Exception as exc:
+        errors.append(f"체결 리포트 생성 실패: {exc}")
+        report_date = report_date or _today_kst()
+
+    return {
+        "date": report_date,
+        "execution_report": execution_report,
+        "execution_report_text": execution_report_text,
+        "positions": _build_positions_payload(),
+        "errors": errors,
+    }
+
+
+def _today_kst() -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime(time.time() + 9 * 60 * 60))
 
 
 def run_dashboard_server(host: str = "127.0.0.1", port: int = 8080) -> None:

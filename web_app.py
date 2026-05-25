@@ -14,8 +14,9 @@ import threading
 import time
 import atexit
 import urllib.request
-from datetime import date, timedelta
-from flask import Flask, Response, stream_with_context, request
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from flask import Flask, Response, send_from_directory, stream_with_context, request
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -217,6 +218,241 @@ atexit.register(stop_ops_dashboard)
 # HTML (single-page app embedded — no templates folder needed)
 # ─────────────────────────────────────────────────────────────────────────────
 
+DAILY_REPORT_HTML = r"""<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>StockPredict — 일일 운용 리포트</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #050d1a;
+  --surface: #0d1829;
+  --surface2: #111f33;
+  --border: #1e3a5f;
+  --text: #e2eaf6;
+  --muted: #6b84a8;
+  --blue: #3b82f6;
+  --green: #10b981;
+  --red: #ef4444;
+  --amber: #f59e0b;
+}
+body[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f5f7fb;
+  --surface: #ffffff;
+  --surface2: #f8fafc;
+  --border: #d9e3f0;
+  --text: #172033;
+  --muted: #64748b;
+  --blue: #2563eb;
+  --green: #059669;
+  --red: #dc2626;
+  --amber: #d97706;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", BlinkMacSystemFont, sans-serif;
+  font-size: 14px;
+}
+.page { max-width: 1320px; margin: 0 auto; padding: 24px; }
+.toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+.title h1 { margin: 0; font-size: 22px; letter-spacing: -0.2px; }
+.title p { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
+.controls { display: flex; gap: 8px; align-items: center; }
+input, button {
+  border: 1px solid var(--border);
+  background: var(--surface2);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font: inherit;
+}
+button { cursor: pointer; font-weight: 800; }
+button.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+.grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 15px;
+  box-shadow: 0 1px 2px rgba(0,0,0,.18);
+}
+.metric-label { color: var(--muted); font-size: 12px; font-weight: 700; }
+.metric-value { margin-top: 6px; font-size: 21px; font-weight: 900; letter-spacing: -0.2px; }
+.pos { color: var(--green); }
+.neg { color: var(--red); }
+.section { margin-top: 14px; }
+.section h2 { margin: 0 0 10px; font-size: 15px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { padding: 10px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .3px; }
+.empty { color: var(--muted); padding: 10px 0; }
+.split { display: grid; grid-template-columns: 1.2fr .8fr; gap: 14px; }
+.pre {
+  white-space: pre-wrap;
+  overflow-x: auto;
+  color: var(--text);
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  font-family: "SF Mono", Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.link-list { display: grid; gap: 8px; }
+.link-list a { color: var(--blue); text-decoration: none; font-weight: 800; }
+.small { color: var(--muted); font-size: 12px; }
+@media (max-width: 900px) {
+  .page { padding: 16px; }
+  .toolbar { align-items: flex-start; flex-direction: column; }
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .split { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .grid { grid-template-columns: 1fr; }
+  .controls { width: 100%; }
+  input { flex: 1; min-width: 0; }
+}
+</style>
+</head>
+<body data-theme="light">
+<div class="page">
+  <div class="toolbar">
+    <div class="title">
+      <h1>일일 운용 리포트</h1>
+      <p>당일 손익, 오픈 포지션, 체결 품질, 저장된 HTML 리포트를 한 화면에서 확인합니다.</p>
+    </div>
+    <div class="controls">
+      <input id="report-date" type="date">
+      <button class="primary" onclick="loadReport()">조회</button>
+    </div>
+  </div>
+  <div id="content"><div class="card empty">리포트 로딩 중</div></div>
+</div>
+<script>
+function applyTheme(theme) {
+  document.body.dataset.theme = theme === 'dark' ? 'dark' : 'light';
+}
+applyTheme(localStorage.getItem('stockpredict-theme') || 'light');
+window.addEventListener('message', (event) => {
+  const data = event.data || {};
+  if (data.type === 'stockpredict-theme') applyTheme(data.theme);
+});
+function money(v) {
+  const n = Number(v || 0);
+  return (n >= 0 ? '+' : '') + n.toLocaleString('ko-KR') + '원';
+}
+function plainMoney(v) {
+  return Number(v || 0).toLocaleString('ko-KR') + '원';
+}
+function pct(v, d=1) {
+  if (v === null || v === undefined) return '-';
+  return Number(v).toFixed(d) + '%';
+}
+function bps(v) {
+  if (v === null || v === undefined) return '-';
+  return Number(v).toFixed(2) + 'bps';
+}
+function cls(v) { return Number(v || 0) >= 0 ? 'pos' : 'neg'; }
+function esc(value) {
+  const div = document.createElement('div');
+  div.textContent = String(value ?? '');
+  return div.innerHTML;
+}
+function rows(items, fn, empty) {
+  return items && items.length ? items.map(fn).join('') : `<tr><td colspan="8" class="empty">${empty}</td></tr>`;
+}
+function metric(label, value, klass='') {
+  return `<div class="card"><div class="metric-label">${label}</div><div class="metric-value ${klass}">${value}</div></div>`;
+}
+function render(data) {
+  const state = data.state || {};
+  const portfolio = state.portfolio || {};
+  const positions = ((data.positions || {}).positions || []);
+  const exec = data.execution_report || {};
+  const byTicker = exec.by_ticker || [];
+  const htmlReports = data.html_reports || [];
+  const pnl = Number(portfolio.today_pnl_krw || 0);
+  const openPnl = Number(((data.positions || {}).summary || {}).total_pnl_amount || 0);
+  document.getElementById('content').innerHTML = `
+    <div class="grid">
+      ${metric('오늘 실현 손익', money(pnl), cls(pnl))}
+      ${metric('오픈 평가손익', money(openPnl), cls(openPnl))}
+      ${metric('오픈 포지션', String(positions.length) + '개')}
+      ${metric('체결률', exec.fill_rate === null || exec.fill_rate === undefined ? '-' : pct(exec.fill_rate * 100))}
+      ${metric('총 주문', String(exec.total_orders || 0) + '건')}
+      ${metric('체결금액', plainMoney(exec.total_volume_krw))}
+      ${metric('평균 슬리피지', bps(exec.avg_slippage_bps))}
+      ${metric('평균 체결지연', exec.avg_order_to_fill_ms === null || exec.avg_order_to_fill_ms === undefined ? '-' : Number(exec.avg_order_to_fill_ms).toFixed(0) + 'ms')}
+    </div>
+    <div class="split">
+      <div class="card section">
+        <h2>오픈 포지션</h2>
+        <table>
+          <thead><tr><th>종목</th><th>수량</th><th>매수가</th><th>현재가</th><th>손익</th><th>상태</th></tr></thead>
+          <tbody>${rows(positions, p => `
+            <tr>
+              <td><b>${esc(p.name)}</b><br><span class="small">${esc(p.ticker)} · ${esc(p.sector || '-')}</span></td>
+              <td>${Number(p.qty || 0).toLocaleString('ko-KR')}</td>
+              <td>${plainMoney(p.buy_price)}</td>
+              <td>${plainMoney(p.current_price)}</td>
+              <td class="${cls(p.pnl_amount)}"><b>${Number(p.pnl_pct || 0).toFixed(2)}%</b><br>${money(p.pnl_amount)}</td>
+              <td>${p.tranche1_sold ? '1차익절 완료' : '보유중'}${p.trail_stop ? '<br><span class="small">트레일 활성</span>' : ''}</td>
+            </tr>
+          `, '오픈 포지션이 없습니다.')}</tbody>
+        </table>
+      </div>
+      <div class="card section">
+        <h2>저장된 HTML 리포트</h2>
+        <div class="link-list">
+          ${htmlReports.length ? htmlReports.map(r => `
+            <a href="${r.url}" target="_blank" rel="noopener">${esc(r.name)}</a>
+            <span class="small">${esc(r.modified_at || '')}</span>
+          `).join('') : '<div class="empty">선택한 날짜의 HTML 리포트 파일이 없습니다.</div>'}
+        </div>
+      </div>
+    </div>
+    <div class="card section">
+      <h2>종목별 체결 품질</h2>
+      <table>
+        <thead><tr><th>종목</th><th>체결</th><th>수량</th><th>거래금액</th><th>수수료</th><th>평균 슬리피지</th></tr></thead>
+        <tbody>${rows(byTicker, t => `
+          <tr>
+            <td><b>${esc(t.ticker)}</b></td>
+            <td>${Number(t.filled_orders || 0).toLocaleString('ko-KR')}건</td>
+            <td>${Number(t.total_qty || 0).toLocaleString('ko-KR')}</td>
+            <td>${plainMoney(t.total_value_krw)}</td>
+            <td>${plainMoney(t.commission_krw)}</td>
+            <td>${bps(t.avg_slippage_bps)}</td>
+          </tr>
+        `, '체결 데이터가 없습니다.')}</tbody>
+      </table>
+    </div>
+    ${data.execution_report_text ? `<div class="card section"><h2>체결 리포트 원문</h2><div class="pre">${esc(data.execution_report_text)}</div></div>` : ''}
+    ${data.errors && data.errors.length ? `<div class="card section"><h2>수집 오류</h2><div class="pre">${esc(data.errors.join('\n'))}</div></div>` : ''}
+  `;
+}
+async function loadReport() {
+  const date = document.getElementById('report-date').value;
+  const res = await fetch('/api/daily-report-data?date=' + encodeURIComponent(date), { cache: 'no-store' });
+  render(await res.json());
+}
+(async function init() {
+  const today = new Date();
+  const kst = new Date(today.getTime() + (9 * 60 + today.getTimezoneOffset()) * 60000);
+  document.getElementById('report-date').value = kst.toISOString().slice(0, 10);
+  await loadReport();
+})();
+</script>
+</body>
+</html>"""
+
 SHELL_HTML = r"""<!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -404,6 +640,7 @@ body[data-theme="light"] .status-chip { background: rgba(255,255,255,.72); }
 .stage.active { display: flex; flex-direction: column; }
 iframe { width: 100%; border: 0; display: block; }
 #roundtable iframe { flex: 1; }
+#daily-report iframe { flex: 1; }
 
 /* ── Ops layout (iframe + log panel) ── */
 .ops-layout { display: flex; flex-direction: column; height: 100%; min-height: 0; }
@@ -446,6 +683,7 @@ body[data-theme="light"] .log-panel { background: #f8fafc; }
     <nav class="tab-nav" aria-label="StockPredict 탭">
       <button class="tab-btn active" data-target="roundtable">AI 라운드테이블</button>
       <button class="tab-btn" data-target="ops">자동매매 대시보드</button>
+      <button class="tab-btn" data-target="daily-report">일일 리포트</button>
     </nav>
     <button class="theme-toggle" type="button" onclick="toggleTheme()" aria-label="라이트/다크 모드 전환">라이트 모드</button>
     <div class="topbar-status">
@@ -477,6 +715,9 @@ body[data-theme="light"] .log-panel { background: #f8fafc; }
         <div class="log-lines" id="log-lines"></div>
       </div>
     </div>
+  </main>
+  <main class="stage" id="daily-report">
+    <iframe src="/daily-report" title="일일 운용 리포트"></iframe>
   </main>
 </div>
 <script>
@@ -2510,6 +2751,11 @@ def roundtable():
     return HTML, 200, {'Content-Type': 'text/html; charset=utf-8'}
 
 
+@app.route('/daily-report')
+def daily_report_page():
+    return DAILY_REPORT_HTML, 200, {'Content-Type': 'text/html; charset=utf-8'}
+
+
 @app.route('/ops')
 def ops_dashboard():
     ops_url = start_ops_dashboard(
@@ -2541,6 +2787,39 @@ def ops_positions():
         paper_orders=os.getenv("OPS_PAPER_ORDERS", "false").lower() == "true",
     )
     return _proxy_get(f"{ops_url}/api/positions")
+
+
+@app.route('/api/daily-report-data')
+def daily_report_data():
+    report_date = request.args.get('date') or _today_kst()
+    errors: list[str] = []
+
+    ops_url = start_ops_dashboard(
+        host=os.getenv("OPS_DASHBOARD_HOST", "127.0.0.1"),
+        preferred_port=_internal_ops_port(int(os.getenv("OPS_DASHBOARD_PORT", "8765"))),
+        run_scheduler=os.getenv("OPS_RUN_ALL", "false").lower() == "true",
+        paper_orders=os.getenv("OPS_PAPER_ORDERS", "false").lower() == "true",
+    )
+
+    state = _fetch_json(f"{ops_url}/api/state", errors, "운영 상태")
+    positions = _fetch_json(f"{ops_url}/api/positions", errors, "포지션")
+    execution_report, execution_report_text = _build_execution_report(report_date, errors)
+
+    return {
+        "date": report_date,
+        "state": state,
+        "positions": positions,
+        "execution_report": execution_report,
+        "execution_report_text": execution_report_text,
+        "html_reports": _html_reports_for_date(report_date),
+        "errors": errors,
+    }
+
+
+@app.route('/report-files/<path:filename>')
+def report_file(filename: str):
+    reports_dir = Path(__file__).resolve().parent / "reports"
+    return send_from_directory(reports_dir, filename)
 
 
 @app.route('/api/kospi-top30')
@@ -2705,6 +2984,53 @@ def _proxy_get(url: str):
             502,
             {"Content-Type": "text/plain; charset=utf-8"},
         )
+
+
+def _today_kst() -> str:
+    return datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d")
+
+
+def _fetch_json(url: str, errors: list[str], label: str) -> dict:
+    try:
+        with urllib.request.urlopen(url, timeout=10) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        errors.append(f"{label} 조회 실패: {exc}")
+        return {}
+
+
+def _build_execution_report(report_date: str, errors: list[str]) -> tuple[dict, str]:
+    try:
+        from src.execution.telemetry.report import DailyExecutionReportGenerator
+
+        report = DailyExecutionReportGenerator().generate(report_date)
+        return json.loads(report.to_json()), report.to_text()
+    except Exception as exc:
+        errors.append(f"체결 리포트 생성 실패: {exc}")
+        return {}, ""
+
+
+def _html_reports_for_date(report_date: str) -> list[dict]:
+    reports_dir = Path(__file__).resolve().parent / "reports"
+    if not reports_dir.exists():
+        return []
+
+    compact = report_date.replace("-", "")
+    matches: dict[Path, None] = {}
+    for pattern in (f"*{compact}*.html", f"*{report_date}*.html"):
+        for path in reports_dir.rglob(pattern):
+            if path.is_file():
+                matches[path] = None
+
+    reports = []
+    for path in sorted(matches, key=lambda p: p.stat().st_mtime, reverse=True):
+        rel = path.relative_to(reports_dir)
+        reports.append({
+            "name": str(rel),
+            "url": "/report-files/" + str(rel).replace(os.sep, "/"),
+            "modified_at": datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d %H:%M"),
+        })
+    return reports
 
 
 def _kospi_top30_payload() -> dict:

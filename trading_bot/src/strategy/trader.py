@@ -100,6 +100,7 @@ class Trader:
         self.strategy_engine = StrategyEngine()
         self.positions: list[Position] = []
         self._monitor_lock = threading.Lock()  # WS 실시간 모니터와 REST 폴링 간 동기화
+        self.validate_restart_state()
 
     def _record_buy_skip(
         self,
@@ -123,6 +124,58 @@ class Trader:
             self.events.append("buy_skip", "trader.evaluate_and_buy", payload, severity=severity)
         except Exception:
             logger.debug("[%s] buy_skip 이벤트 기록 실패", candidate.get("ticker"), exc_info=True)
+
+    def validate_restart_state(self) -> None:
+        """Record conservative restart recovery hints from in-memory state.
+
+        This does not mutate broker/execution state. It only leaves an
+        operational breadcrumb after process start so restart drills can verify
+        that pending exposure reconciliation was considered.
+        """
+        try:
+            self.events.append(
+                "restart_recovery_check",
+                "trader.validate_restart_state",
+                {
+                    "open_positions": len([p for p in self.positions if p.is_open]),
+                    "dry_run": self.dry_run,
+                    "checked_at": datetime.now().isoformat(timespec="seconds"),
+                    "action": "broker_reconciliation_required_if_open_orders_exist",
+                },
+                severity="INFO",
+            )
+        except Exception:
+            logger.debug("restart_recovery_check 기록 실패", exc_info=True)
+
+    def _record_order_lifecycle(self, *, source: str, side: str, ticker: str, order) -> None:
+        missing: list[str] = []
+        if not getattr(order, "is_accepted", False):
+            missing.append("broker_ack")
+        if not getattr(order, "order_no", ""):
+            missing.append("order_no")
+        if getattr(order, "filled_quantity", 0) <= 0 and getattr(order, "remaining_quantity", 0) <= 0:
+            missing.append("fill_or_remaining")
+        severity = "WARN" if missing else "INFO"
+        payload = {
+            "ticker": ticker,
+            "side": side,
+            "status": getattr(order, "status", None),
+            "order_no": getattr(order, "order_no", None),
+            "filled_qty": getattr(order, "filled_quantity", None),
+            "remaining_qty": getattr(order, "remaining_quantity", None),
+            "avg_fill_price": getattr(order, "avg_fill_price", None),
+            "missing": missing,
+            "dry_run": self.dry_run,
+        }
+        try:
+            self.events.append("order_lifecycle_validation", source, payload, severity=severity)
+        except Exception:
+            logger.debug("[%s] lifecycle validation 기록 실패", ticker, exc_info=True)
+        if missing and self.slack:
+            self.slack.send(
+                f"⚠️ *주문 lifecycle 경고* | {ticker} {side}\n"
+                f"status={payload['status']} order_no={payload['order_no']} missing={','.join(missing)}"
+            )
 
     # ── 진입 ─────────────────────────────────────────────────────────────────
 
@@ -482,6 +535,29 @@ class Trader:
             else:
                 max_order_krw = cfg.ORDER_AMOUNT
 
+            # ── 신호 강도 기반 주문 금액 스케일링 ─────────────────────────────
+            # 팩터품질(35%) + 기술신호점수(35%) + 전략신뢰도(30%) 복합 → ×0.6~1.4
+            # 장기 운용 기준: 확신도 높은 종목에 더 배팅, 낮으면 자동 축소
+            if cfg.SIGNAL_SIZING_ENABLED:
+                _factor_q  = float(candidate.get('score') or 0.5)
+                _technical = min(signal_score, 100) / 100.0
+                _strategy_c = min(sig.confidence, 100) / 100.0
+                _composite = _factor_q * 0.35 + _technical * 0.35 + _strategy_c * 0.30
+                _sig_mult = cfg.SIGNAL_SIZING_MIN_MULT + _composite * (
+                    cfg.SIGNAL_SIZING_MAX_MULT - cfg.SIGNAL_SIZING_MIN_MULT
+                )
+                _sig_mult = max(cfg.SIGNAL_SIZING_MIN_MULT,
+                                min(cfg.SIGNAL_SIZING_MAX_MULT, _sig_mult))
+                _orig_krw = max_order_krw
+                max_order_krw = max(cfg.DYNAMIC_ORDER_MIN_KRW,
+                                    int(max_order_krw * _sig_mult))
+                logger.info(
+                    "[%s] 신호사이징 | 팩터=%.2f 기술=%d 신뢰=%.0f → 복합=%.2f ×%.2f | %s→%s원",
+                    ticker, _factor_q, signal_score, sig.confidence,
+                    _composite, _sig_mult,
+                    f"{_orig_krw:,}", f"{max_order_krw:,}",
+                )
+
             # ── 성과 피드백 사이징 (DB 전체 이력 + 변동성 + 드로우다운 + 일중PnL) ──
             # 최근 성과가 좋으면 금액 상향, 나쁘면 하향. 자동 판단.
             try:
@@ -796,6 +872,12 @@ class Trader:
                 )
                 if not order.is_accepted:
                     raise RuntimeError(order.error or f"주문 실패: {order.status}")
+                self._record_order_lifecycle(
+                    source="trader.evaluate_and_buy",
+                    side="BUY",
+                    ticker=ticker,
+                    order=order,
+                )
                 if order.filled_quantity <= 0:
                     logger.warning(
                         "[%s] 주문 접수됐지만 체결 없음 | status=%s order_no=%s remaining=%d",
@@ -902,6 +984,7 @@ class Trader:
                         pass
                     self.slack.send(
                         f"🟢 *매수* | {name}({ticker})\n"
+                        f"주문번호: {order.order_no}\n"
                         f"가격: {buy_price:,.0f}원 | 수량: {filled_qty}주 | 금액: {_order_krw:,.0f}원\n"
                         f"RSI: {rsi:.1f} | 갭: {candidate['gap_pct']:+.1f}%\n"
                         f"신호점수: {signal_score} | 1차목표: {_tp1:,.0f}원 | 손절: {stop_price:,.0f}원"
@@ -1039,6 +1122,12 @@ class Trader:
             ))
             if not order.is_accepted:
                 raise RuntimeError(order.error or f"주문 실패: {order.status}")
+            self._record_order_lifecycle(
+                source="trader.close_position",
+                side="SELL",
+                ticker=pos.ticker,
+                order=order,
+            )
             self.events.append(
                 "order",
                 "trader.close_position",
@@ -1101,6 +1190,7 @@ class Trader:
         if self.slack:
             self.slack.send(
                 f"{emoji} *{reason_kr}* | {pos.name}({pos.ticker})\n"
+                f"주문번호: {order.order_no}\n"
                 f"매수: {pos.buy_price:,.0f}원 → 매도: {current_price:,}원\n"
                 f"손익: {pnl_pct:+.2f}% ({pnl_amt:+,}원) | 수량: {pos.qty}주"
             )
@@ -1118,6 +1208,12 @@ class Trader:
             ))
             if not order.is_accepted:
                 raise RuntimeError(order.error or f"주문 실패: {order.status}")
+            self._record_order_lifecycle(
+                source="trader.partial_close",
+                side="SELL",
+                ticker=pos.ticker,
+                order=order,
+            )
             self.events.append(
                 "order",
                 "trader.partial_close",
@@ -1164,6 +1260,7 @@ class Trader:
         if self.slack:
             self.slack.send(
                 f"💰 *1차 익절* | {pos.name}({pos.ticker})\n"
+                f"주문번호: {order.order_no}\n"
                 f"청산: {qty}주 @ {fill_price:,.0f}원\n"
                 f"손익: {pnl_pct:+.2f}% ({pnl_amt:+,}원) | 잔여: {pos.qty}주\n"
                 f"손절 → 손익분기 이동 예정"

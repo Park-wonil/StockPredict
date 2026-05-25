@@ -34,6 +34,13 @@ class Config:
     DYNAMIC_ORDER_MIN_KRW: int = int(os.getenv('DYNAMIC_ORDER_MIN_KRW', '300000'))   # 최소 주문 금액
     DYNAMIC_ORDER_MAX_KRW: int = int(os.getenv('DYNAMIC_ORDER_MAX_KRW', '5000000'))  # 최대 주문 금액
 
+    # ── 신호 강도 기반 주문 금액 스케일링 ───────────────────────────────────
+    # 팩터품질(35%) + 기술신호(35%) + 전략신뢰도(30%) 복합 conviction → max_order_krw ±조정
+    # composite 0.0 → MIN_MULT배, composite 1.0 → MAX_MULT배
+    SIGNAL_SIZING_ENABLED: bool = os.getenv('SIGNAL_SIZING_ENABLED', 'true').lower() == 'true'
+    SIGNAL_SIZING_MIN_MULT: float = float(os.getenv('SIGNAL_SIZING_MIN_MULT', '0.6'))
+    SIGNAL_SIZING_MAX_MULT: float = float(os.getenv('SIGNAL_SIZING_MAX_MULT', '1.4'))
+
     # ── DART 공시 위험 필터 ─────────────────────────────────────────────────
     # 유상증자/횡령/부도 등 펀더멘탈 손상 공시 탐지 → 매수 차단 또는 신호 패널티
     DART_FILTER_ENABLED: bool = os.getenv('DART_FILTER_ENABLED', 'true').lower() == 'true'

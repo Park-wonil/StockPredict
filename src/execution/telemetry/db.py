@@ -6,11 +6,13 @@ from pathlib import Path
 from sqlalchemy import create_engine, event as sa_event
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
+from src.execution.reliability.sqlite import SQLITE_BUSY_TIMEOUT_MS
+
 _DB_PATH = Path(__file__).resolve().parents[3] / "data" / "trading.db"
 
 _ENGINE = create_engine(
     f"sqlite:///{_DB_PATH}",
-    connect_args={"check_same_thread": False},
+    connect_args={"check_same_thread": False, "timeout": 10},
     echo=False,
     pool_pre_ping=True,
 )
@@ -22,6 +24,7 @@ def _set_pragmas(dbapi_conn, _record) -> None:
     cur.execute("PRAGMA journal_mode=WAL")
     cur.execute("PRAGMA synchronous=NORMAL")
     cur.execute("PRAGMA foreign_keys=ON")
+    cur.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
     cur.execute("PRAGMA cache_size=-8000")  # 8MB page cache
     cur.close()
 

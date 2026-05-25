@@ -744,6 +744,92 @@ body[data-theme="light"] .tab-btn.active {{ color: var(--blue); }}
 .tab-badge-off   {{ background: rgba(107,132,168,.15); color: var(--muted); }}
 
 /* ════════════════════════════════════════════════════════════════
+   DASHBOARD SECTION TABS
+════════════════════════════════════════════════════════════════ */
+.section-tabs {{
+  position: sticky;
+  top: 64px;
+  z-index: 120;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  backdrop-filter: blur(16px);
+  box-shadow: var(--shadow-card);
+}}
+.section-tab {{
+  min-height: 46px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  transition: var(--transition);
+  white-space: nowrap;
+}}
+.section-tab:hover {{
+  color: var(--text);
+  border-color: var(--border2);
+  background: var(--surface2);
+}}
+.section-tab.active {{
+  color: var(--text);
+  border-color: rgba(59,130,246,.35);
+  background: linear-gradient(180deg, var(--blue-dim), rgba(59,130,246,.04));
+  box-shadow: inset 0 0 0 1px rgba(59,130,246,.08);
+}}
+.section-tab .section-ico {{
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  background: var(--surface3);
+  font-size: 12px;
+}}
+.dash-section {{ display: none; animation: fadeUp .18s ease; }}
+.dash-section.active {{
+  display: grid;
+  gap: 16px;
+}}
+.section-grid {{
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}}
+.section-grid > .card {{ margin-bottom: 0; }}
+.overview-alert {{
+  border: 1px solid rgba(20,184,166,.22);
+  background: rgba(20,184,166,.06);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  margin-top: 10px;
+}}
+.overview-alert strong {{
+  display: block;
+  color: var(--text);
+  font-size: 12px;
+  margin-bottom: 4px;
+}}
+.overview-alert span {{
+  display: block;
+  color: var(--text2);
+  font-size: 12px;
+  line-height: 1.55;
+}}
+
+/* ════════════════════════════════════════════════════════════════
    POSITIONS TABLE (enhanced)
 ════════════════════════════════════════════════════════════════ */
 .pos-table {{
@@ -792,12 +878,16 @@ body[data-theme="light"] .pos-ticker {{ color: var(--text); }}
   .header {{ padding: 0 20px; }}
   .layout {{ padding: 16px 20px 40px; }}
   .tab-bar {{ padding: 0 20px; }}
+  .section-tabs {{ top: 64px; grid-template-columns: repeat(3, minmax(0, 1fr)); }}
+  .section-grid {{ grid-template-columns: 1fr; }}
 }}
 @media (max-width: 600px) {{
   .hero        {{ grid-template-columns: 1fr; }}
   .role-grid   {{ grid-template-columns: 1fr; }}
   .log-entry   {{ grid-template-columns: 100px 1fr; }}
   .log-type    {{ display: none; }}
+  .section-tabs {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+  .section-tab {{ min-height: 42px; font-size: 11px; }}
 }}
 </style>
 </head>
@@ -834,16 +924,12 @@ body[data-theme="light"] .pos-ticker {{ color: var(--text); }}
   <main id="main-content"></main>
 </div>
 
-<!-- ════ LIVE POSITIONS HEATMAP ════ -->
-<div style="max-width:1200px;margin:0 auto 24px;padding:0 20px">
-  <div style="background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:16px 20px" id="pos-heatmap">
-    <div style="color:var(--muted);padding:12px 0">포지션 데이터 로딩 중...</div>
-  </div>
-</div>
-
 <script>
 let STATE = {state_json};
 let currentTab = STATE.active_mode || 'paper';
+let currentSection = localStorage.getItem('stockpredict-section') || 'overview';
+let DAILY_REPORT = null;
+let DAILY_REPORT_LOADING = false;
 
 function applyTheme(theme) {{
   const next = theme === 'dark' ? 'dark' : 'light';
@@ -919,6 +1005,35 @@ function renderTabBar() {{
 function switchTab(tab) {{
   currentTab = tab;
   renderApp();
+}}
+
+function sectionClass(key) {{
+  return `dash-section ${{currentSection === key ? 'active' : ''}}`;
+}}
+
+function switchSection(section) {{
+  currentSection = section;
+  localStorage.setItem('stockpredict-section', section);
+  renderApp();
+}}
+
+function renderSectionTabs() {{
+  const sections = [
+    ['overview', '●', '핵심'],
+    ['trading',  '↕', '매매진단'],
+    ['market',   '◇', '시장'],
+    ['risk',     '!', '리스크'],
+    ['ai',       'A', 'AI'],
+    ['report',   'R', '일일리포트'],
+    ['logs',     '#', '로그'],
+  ];
+  return `<div class="section-tabs" role="tablist" aria-label="운영 대시보드 섹션">
+    ${{sections.map(([key, icon, label]) => `
+      <button class="section-tab ${{currentSection === key ? 'active' : ''}}" type="button" onclick="switchSection('${{key}}')" role="tab" aria-selected="${{currentSection === key}}">
+        <span class="section-ico">${{icon}}</span><span>${{label}}</span>
+      </button>
+    `).join('')}}
+  </div>`;
 }}
 
 /* ════════════════════════════════════════════════════════════════
@@ -1389,6 +1504,8 @@ function renderMain() {{
   const orderEvents = (STATE.events || []).filter(e => e.event_type === 'order');
 
   return `
+    ${{renderSectionTabs()}}
+    <section class="${{sectionClass('overview')}}">
     <!-- 현재 보유 종목 (KIS API 실시간) -->
     <div class="card">
       <div class="card-head">
@@ -1489,6 +1606,47 @@ function renderMain() {{
       </div>
     </div>
 
+    <!-- 오픈 포지션 히트맵 -->
+    <div class="card">
+      <div class="card-head">
+        <span class="icon">▦</span>
+        <h3>오픈 포지션 히트맵</h3>
+        <span class="desc">실시간 포지션 모니터</span>
+      </div>
+      <div class="card-body" id="pos-heatmap">
+        <div style="color:var(--muted);padding:12px 0">포지션 데이터 로딩 중...</div>
+      </div>
+    </div>
+
+    <!-- 핵심 매수 진단 요약 -->
+    <div class="card">
+      <div class="card-head">
+        <span class="icon">◎</span>
+        <h3>핵심 매수 진단</h3>
+        <span class="desc">운영자가 바로 볼 항목</span>
+      </div>
+      <div class="card-body">
+        ${{(function() {{
+          const diag = STATE.buy_diagnostics || {{}};
+          const scan = diag.scan_explanation || {{}};
+          const orderCount = ((STATE.events || []).filter(e => e.event_type === 'order')).length;
+          return `
+            ${{row('현재 모드', currentTab === 'paper' ? '<span class="pos">모의투자</span>' : '<span class="neg">실전투자 화면</span>', '상단 계좌 탭 기준')}}
+            ${{row('오늘 주문 이벤트', `${{orderCount}}건`, '매수/매도 주문 로그 기준')}}
+            ${{row('최종 후보', `${{scan.candidate_count ?? '-'}}개`, '300개 스캔 이후 남은 후보 수')}}
+            <div class="overview-alert">
+              <strong>${{esc(scan.headline || '최근 매수 진단 대기')}}</strong>
+              <span>${{esc(scan.summary || diag.last_blocking_reason || '장중 스캔 후 여기에 이유가 표시됩니다.')}}</span>
+            </div>
+            ${{diag.last_blocking_reason ? `<div class="warn-box" style="margin-top:10px">${{esc(diag.last_blocking_reason)}}</div>` : ''}}
+          `;
+        }})()}}
+      </div>
+    </div>
+    </section>
+
+    <section class="${{sectionClass('market')}}">
+
     <!-- 시장 환경 분석 -->
     ${{renderMarketAnalysis()}}
 
@@ -1497,6 +1655,9 @@ function renderMain() {{
 
     <!-- 경제 뉴스 브리핑 -->
     ${{renderNewsDigest()}}
+    </section>
+
+    <section class="${{sectionClass('trading')}}">
 
     <!-- 오늘 매매 흐름 -->
     <div class="card">
@@ -1514,6 +1675,7 @@ function renderMain() {{
           const latestRisk = (diag.latest_risk_assessment || {{}}).payload || {{}};
           const latestUnfilled = (diag.latest_order_unfilled || {{}}).payload || {{}};
           const latestDecision = (diag.latest_trade_decision || {{}}).payload || {{}};
+          const scanExp = diag.scan_explanation || {{}};
 
           const screenEvt  = evts.find(e => e.event_type === 'strategy_signal');
           const screenPay  = (screenEvt || {{}}).payload || {{}};
@@ -1560,6 +1722,38 @@ function renderMain() {{
                 ${{screenDone && examples.length ? `
                   <div style="margin-top:6px;font-size:11px;color:var(--muted2)">
                     예시: ${{examples.slice(0, 3).map(x => `${{esc(x.ticker || '')}}/${{esc(x.reason || '')}}`).join(' · ')}}
+                  </div>
+                ` : ''}}
+                ${{scanExp.headline ? `
+                  <div style="margin-top:10px;border:1px solid rgba(20,184,166,.22);background:rgba(20,184,166,.06);border-radius:var(--radius-sm);padding:10px 12px">
+                    <div style="display:flex;justify-content:space-between;gap:10px;align-items:center">
+                      <div style="font-size:12px;font-weight:800;color:var(--text)">${{esc(scanExp.headline)}}</div>
+                      <div style="font-size:10px;color:var(--muted);white-space:nowrap">${{esc(scanExp.created_at || '')}}</div>
+                    </div>
+                    <div style="font-size:12px;color:var(--text2);line-height:1.55;margin-top:5px">${{esc(scanExp.summary || '')}}</div>
+                    ${{(scanExp.rejects || []).length ? `
+                      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:6px;margin-top:9px">
+                        ${{(scanExp.rejects || []).slice(0, 6).map(r => `
+                          <div style="border:1px solid var(--border);background:var(--surface2);border-radius:6px;padding:7px 8px">
+                            <div style="font-size:10px;color:var(--muted)">탈락</div>
+                            <div style="font-size:12px;font-weight:700;color:var(--text)">${{esc(r.reason)}} <span style="color:var(--muted)">${{Number(r.count || 0)}}개</span></div>
+                          </div>
+                        `).join('')}}
+                      </div>
+                    ` : ''}}
+                    ${{(scanExp.candidates || []).length ? `
+                      <div style="font-size:11px;color:var(--muted);margin-top:8px">
+                        후보: ${{(scanExp.candidates || []).slice(0, 5).map(c => `${{esc(c.name || c.ticker || '')}}(${{esc(c.ticker || '')}}) 갭 ${{Number(c.gap_pct || 0).toFixed(1)}}%`).join(' · ')}}
+                      </div>
+                    ` : ''}}
+                    ${{(scanExp.skips || []).length ? `
+                      <div style="font-size:11px;color:var(--muted);margin-top:8px">
+                        매수 전 차단: ${{(scanExp.skips || []).slice(0, 5).map(s => {{
+                          const p = s.payload || {{}};
+                          return `${{esc(p.name || p.ticker || '')}}/${{esc(p.reason || 'unknown')}}`;
+                        }}).join(' · ')}}
+                      </div>
+                    ` : ''}}
                   </div>
                 ` : ''}}
               </div>
@@ -1610,6 +1804,9 @@ function renderMain() {{
         }})()}}
       </div>
     </div>
+    </section>
+
+    <section class="${{sectionClass('risk')}}">
 
     <!-- 퀀트 성숙도 -->
     <div class="card">
@@ -1666,6 +1863,9 @@ function renderMain() {{
         }})()}}
       </div>
     </div>
+    </section>
+
+    <section class="${{sectionClass('ai')}}">
 
     <!-- AI 투자위원회 -->
     <div class="card">
@@ -1753,6 +1953,22 @@ function renderMain() {{
         }})()}}
       </div>
     </div>
+    </section>
+
+    <section class="${{sectionClass('report')}}">
+    <div class="card">
+      <div class="card-head">
+        <span class="icon">R</span>
+        <h3>일일 운용 리포트</h3>
+        <span class="desc">손익 · 포지션 · 체결 품질</span>
+      </div>
+      <div class="card-body" id="daily-report-panel">
+        <div style="color:var(--muted);padding:18px 0">일일 리포트 로딩 중...</div>
+      </div>
+    </div>
+    </section>
+
+    <section class="${{sectionClass('logs')}}">
 
     <!-- 이벤트 로그 -->
     <div class="card">
@@ -1781,6 +1997,7 @@ function renderMain() {{
         </div>
       </div>
     </div>
+    </section>
   `;
 }}
 
@@ -1855,6 +2072,8 @@ function renderApp() {{
   document.getElementById('tab-bar').innerHTML = renderTabBar();
   document.getElementById('sidebar').innerHTML = renderSidebar();
   document.getElementById('main-content').innerHTML = renderMain();
+  renderPositionsHeatmap();
+  if (currentSection === 'report') refreshDailyReport();
 }}
 
 async function refreshState() {{
@@ -1955,6 +2174,133 @@ async function refreshPositions() {{
     POSITIONS = await res.json();
     renderPositionsHeatmap();
   }} catch (_) {{}}
+}}
+
+function todayKst() {{
+  const now = new Date();
+  const kst = new Date(now.getTime() + (9 * 60 + now.getTimezoneOffset()) * 60000);
+  return kst.toISOString().slice(0, 10);
+}}
+
+function selectedReportDate() {{
+  const input = document.getElementById('daily-report-date');
+  return (input && input.value) || (DAILY_REPORT && DAILY_REPORT.date) || todayKst();
+}}
+
+function renderDailyReport() {{
+  const el = document.getElementById('daily-report-panel');
+  if (!el) return;
+  if (!DAILY_REPORT) {{
+    el.innerHTML = '<div style="color:var(--muted);padding:18px 0">일일 리포트 로딩 중...</div>';
+    return;
+  }}
+
+  const exec = DAILY_REPORT.execution_report || {{}};
+  const posPayload = DAILY_REPORT.positions || {{}};
+  const positions = posPayload.positions || [];
+  const summary = posPayload.summary || {{}};
+  const tickers = exec.by_ticker || [];
+  const errors = DAILY_REPORT.errors || [];
+
+  function metric(label, value, klass='') {{
+    return `<div style="background:var(--surface2);border:1px solid var(--border);border-radius:var(--radius-sm);padding:13px">
+      <div style="font-size:11px;color:var(--muted);font-weight:800">${{label}}</div>
+      <div class="${{klass}}" style="font-size:19px;font-weight:900;margin-top:5px">${{value}}</div>
+    </div>`;
+  }}
+  function num(v) {{ return Number(v || 0).toLocaleString('ko-KR'); }}
+  function bps(v) {{ return v === null || v === undefined ? '-' : Number(v).toFixed(2) + 'bps'; }}
+  function ms(v) {{ return v === null || v === undefined ? '-' : Number(v).toFixed(0) + 'ms'; }}
+
+  el.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px">
+      <div>
+        <div style="font-size:15px;font-weight:900;color:var(--text)">운용 일자 ${{esc(DAILY_REPORT.date || selectedReportDate())}}</div>
+        <div style="font-size:11px;color:var(--muted);margin-top:2px">체결 DB와 현재 오픈 포지션 기준</div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <input id="daily-report-date" type="date" value="${{esc(DAILY_REPORT.date || todayKst())}}" style="border:1px solid var(--border);background:var(--surface2);color:var(--text);border-radius:8px;padding:7px 9px;font:inherit;font-size:12px">
+        <button type="button" onclick="refreshDailyReport(true)" style="border:1px solid var(--blue);background:var(--blue);color:#fff;border-radius:8px;padding:7px 11px;font:inherit;font-size:12px;font-weight:800;cursor:pointer">조회</button>
+      </div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:12px">
+      ${{metric('총 주문', num(exec.total_orders) + '건')}}
+      ${{metric('체결률', exec.fill_rate === null || exec.fill_rate === undefined ? '-' : (exec.fill_rate * 100).toFixed(1) + '%')}}
+      ${{metric('총 체결금액', money(exec.total_volume_krw))}}
+      ${{metric('오픈 평가손익', pnlStr(summary.total_pnl_amount), pnlClass(summary.total_pnl_amount))}}
+      ${{metric('체결 / 부분 / 실패', `${{num(exec.filled_orders)}} / ${{num(exec.partial_fills)}} / ${{num(exec.failed_orders)}}`)}}
+      ${{metric('총 수수료', money(exec.total_commission_krw))}}
+      ${{metric('평균 슬리피지', bps(exec.avg_slippage_bps))}}
+      ${{metric('평균 체결지연', ms(exec.avg_order_to_fill_ms))}}
+    </div>
+
+    <div class="section-grid">
+      <div class="card" style="margin:0">
+        <div class="card-head"><span class="icon">📦</span><h3>오픈 포지션</h3><span class="desc">${{positions.length}}개</span></div>
+        <div class="card-body" style="padding:${{positions.length ? '0' : '14px 18px'}}">
+          ${{positions.length ? `<table class="pos-table">
+            <thead><tr><th>종목</th><th>수량</th><th>현재가</th><th>평가손익</th><th>상태</th></tr></thead>
+            <tbody>${{positions.map(p => `
+              <tr>
+                <td><span class="pos-ticker">${{esc(p.ticker)}}</span><span class="pos-name">${{esc(p.name || '')}}</span></td>
+                <td>${{num(p.qty)}}주</td>
+                <td>${{money(p.current_price)}}</td>
+                <td><span class="${{pnlClass(p.pnl_amount)}}">${{Number(p.pnl_pct || 0).toFixed(2)}}%<br>${{pnlStr(p.pnl_amount)}}</span></td>
+                <td>${{p.tranche1_sold ? '1차익절' : '보유중'}}${{p.trail_stop ? '<br><span style="font-size:11px;color:var(--blue)">트레일</span>' : ''}}</td>
+              </tr>
+            `).join('')}}</tbody>
+          </table>` : '<div style="color:var(--muted);text-align:center;padding:20px 0">오픈 포지션 없음</div>'}}
+        </div>
+      </div>
+
+      <div class="card" style="margin:0">
+        <div class="card-head"><span class="icon">↕</span><h3>종목별 체결 품질</h3><span class="desc">${{tickers.length}}종목</span></div>
+        <div class="card-body" style="padding:${{tickers.length ? '0' : '14px 18px'}}">
+          ${{tickers.length ? `<table class="pos-table">
+            <thead><tr><th>종목</th><th>체결</th><th>수량</th><th>금액</th><th>슬리피지</th></tr></thead>
+            <tbody>${{tickers.map(t => `
+              <tr>
+                <td><span class="pos-ticker">${{esc(t.ticker)}}</span></td>
+                <td>${{num(t.filled_orders)}}건</td>
+                <td>${{num(t.total_qty)}}</td>
+                <td>${{money(t.total_value_krw)}}</td>
+                <td>${{bps(t.avg_slippage_bps)}}</td>
+              </tr>
+            `).join('')}}</tbody>
+          </table>` : '<div style="color:var(--muted);text-align:center;padding:20px 0">체결 데이터 없음</div>'}}
+        </div>
+      </div>
+    </div>
+
+    ${{DAILY_REPORT.execution_report_text ? `<div class="card" style="margin-top:12px">
+      <div class="card-head"><span class="icon">#</span><h3>체결 리포트 원문</h3></div>
+      <div class="card-body">
+        <pre style="white-space:pre-wrap;overflow:auto;background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:12px;color:var(--text);font-size:12px;line-height:1.55">${{esc(DAILY_REPORT.execution_report_text)}}</pre>
+      </div>
+    </div>` : ''}}
+    ${{errors.length ? `<div class="warn-box" style="margin-top:12px">${{esc(errors.join('\\n'))}}</div>` : ''}}
+  `;
+}}
+
+async function refreshDailyReport(force=false) {{
+  if (DAILY_REPORT_LOADING) return;
+  if (!force && DAILY_REPORT && DAILY_REPORT.date === selectedReportDate()) {{
+    renderDailyReport();
+    return;
+  }}
+  DAILY_REPORT_LOADING = true;
+  try {{
+    const date = selectedReportDate();
+    const res = await fetch('/api/daily-report?date=' + encodeURIComponent(date), {{ cache: 'no-store' }});
+    if (res.ok) {{
+      DAILY_REPORT = await res.json();
+      renderDailyReport();
+    }}
+  }} catch (_) {{
+  }} finally {{
+    DAILY_REPORT_LOADING = false;
+  }}
 }}
 
 renderApp();

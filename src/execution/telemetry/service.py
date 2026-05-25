@@ -176,6 +176,17 @@ class ExecutionTelemetryService:
         lat_rec: Optional[LatencyRecord],
         market_price_at_order: Optional[float],
     ) -> None:
+        # Duplicate fill guard: if fills table already has a record for this
+        # order_id with matching qty, skip insertion to prevent double-counting.
+        if result.filled_quantity > 0 and self._fill_already_recorded(
+            order_id, result.filled_quantity
+        ):
+            _log.warning(
+                "[FILL-DEDUP] duplicate fill skipped order_id=%s qty=%d",
+                order_id, result.filled_quantity,
+            )
+            return
+
         req = result.request
         fill_value = result.avg_fill_price * result.filled_quantity if result.avg_fill_price else 0.0
         commission = estimate_commission_krw(
@@ -280,6 +291,23 @@ class ExecutionTelemetryService:
             except IntegrityError:
                 # event_id UUID 충돌 (극히 희박) — 로그만 남기고 무시
                 _log.warning("[TELEMETRY] event_id duplicate, skipping: %s", event_type)
+
+    def _fill_already_recorded(self, order_id: str, qty: int) -> bool:
+        """fills 테이블에 같은 order_id + qty 기록이 존재하는지 확인."""
+        try:
+            with self._session() as sess:
+                from sqlalchemy import text
+                row = sess.execute(
+                    text(
+                        "SELECT COUNT(*) FROM fills "
+                        "WHERE order_id = :oid AND fill_qty = :qty AND is_dry_run = 0"
+                    ),
+                    {"oid": order_id, "qty": qty},
+                ).scalar()
+                return (row or 0) > 0
+        except Exception as e:
+            _log.debug("[FILL-DEDUP] dedup check failed: %s", e)
+            return False  # on error, allow insertion (safer)
 
     def _save_snapshot(self, snap: SpreadSnapshot) -> None:
         with self._session() as sess:

@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import time
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -25,6 +26,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _KIS_WS_MAX_TICKERS = 20  # KIS WebSocket 동시 구독 안전 상한
+_STALE_ALERT_SEC = 120.0
+_RECONNECT_STORM_THRESHOLD = 5
 
 
 class RealtimePositionMonitor:
@@ -49,6 +52,10 @@ class RealtimePositionMonitor:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._subscribed: set[str] = set()
         self._ws_available = False  # 첫 접속 전까지 False
+        self._last_tick_ts: float | None = None
+        self._reconnect_ts: list[float] = []
+        self._stale_alert_sent = False
+        self._storm_alert_sent = False
 
     def start(self) -> None:
         if self._running:
@@ -102,8 +109,11 @@ class RealtimePositionMonitor:
 
             if not open_tickers:
                 self._ws_available = False
+                self._stale_alert_sent = False
                 await asyncio.sleep(5)
                 continue
+
+            self._check_stale(open_tickers)
 
             try:
                 self._subscribed = set(open_tickers)
@@ -118,6 +128,8 @@ class RealtimePositionMonitor:
                         return
 
                     self._ws_available = True
+                    self._last_tick_ts = time.monotonic()
+                    self._stale_alert_sent = False
                     consecutive_errors = 0
 
                     trade = event.get("trade")
@@ -145,6 +157,7 @@ class RealtimePositionMonitor:
             except Exception as exc:
                 consecutive_errors += 1
                 self._ws_available = False
+                self._record_reconnect_error()
                 wait_sec = min(5 * consecutive_errors, 30)
                 logger.warning(
                     "WS 모니터 오류 #%d (%.0fs 후 재시도): %s",
@@ -158,3 +171,43 @@ class RealtimePositionMonitor:
             for pos in self.trader.positions:
                 if pos.ticker == ticker and pos.is_open:
                     self.trader._check_single_position(pos, price)
+
+    def _check_stale(self, open_tickers: list[str]) -> None:
+        if self._last_tick_ts is None:
+            return
+        age = time.monotonic() - self._last_tick_ts
+        if age < _STALE_ALERT_SEC or self._stale_alert_sent:
+            return
+        self._stale_alert_sent = True
+        msg = (
+            "⚠️ *WebSocket stale 감지*\n"
+            f"최근 tick 수신 {age:.0f}초 경과 | 구독={','.join(open_tickers)}\n"
+            "REST 폴링 이중안전망은 유지되지만 WS 상태 확인 필요"
+        )
+        logger.warning("WS stale 감지 | age=%.0fs tickers=%s", age, open_tickers)
+        if getattr(self.trader, "slack", None):
+            self.trader.slack.send(msg)
+        try:
+            self.trader.events.append(
+                "websocket_stale",
+                "RealtimePositionMonitor",
+                {"age_sec": round(age, 1), "tickers": open_tickers},
+                severity="WARN",
+            )
+        except Exception:
+            logger.debug("websocket_stale 이벤트 기록 실패", exc_info=True)
+
+    def _record_reconnect_error(self) -> None:
+        now = time.monotonic()
+        cutoff = now - 60.0
+        self._reconnect_ts = [ts for ts in self._reconnect_ts if ts >= cutoff]
+        self._reconnect_ts.append(now)
+        if len(self._reconnect_ts) < _RECONNECT_STORM_THRESHOLD or self._storm_alert_sent:
+            return
+        self._storm_alert_sent = True
+        logger.error("WS reconnect storm 감지 | count_1m=%d", len(self._reconnect_ts))
+        if getattr(self.trader, "slack", None):
+            self.trader.slack.send(
+                "🚨 *WebSocket reconnect storm 감지*\n"
+                f"1분 내 재연결 오류 {len(self._reconnect_ts)}회 | REST 폴링 모드 확인 필요"
+            )

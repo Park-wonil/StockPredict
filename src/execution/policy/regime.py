@@ -19,6 +19,8 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Optional
 
+from src.execution.reliability.validation import validate_regime
+
 _log = logging.getLogger("execution.policy.regime")
 _KST = timezone(timedelta(hours=9))
 
@@ -81,11 +83,11 @@ class RegimeClassifier:
         # VI override (모든 시간대 최우선)
         if vi_active:
             self._mark_vi(ticker)
-            return "VI_HEAVY"
+            return validate_regime("VI_HEAVY")
 
         # VI 잔여 효과 (VI 종료 후 2분 유지)
         if ticker and self._is_vi_lingering(ticker):
-            return "VI_HEAVY"
+            return validate_regime("VI_HEAVY")
 
         # Volatility expansion (spread 급확대)
         if current_spread_bps is not None and ticker:
@@ -95,10 +97,10 @@ class RegimeClassifier:
                     "[REGIME] VOLATILITY_EXPANSION %s spread=%.1fbps baseline=%.1fbps",
                     ticker, current_spread_bps, baseline,
                 )
-                return "VOLATILITY_EXPANSION"
+                return validate_regime("VOLATILITY_EXPANSION")
 
         # 시간대 기반
-        return self._time_regime(now_kst)
+        return validate_regime(self._time_regime(now_kst))
 
     def mark_vi_cleared(self, ticker: str) -> None:
         with self._lock:

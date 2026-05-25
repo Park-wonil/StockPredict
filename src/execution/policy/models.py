@@ -48,6 +48,11 @@ class PolicyDecision(Base):
     strategy_id: Mapped[Optional[str]] = mapped_column(String(64))
     decided_at: Mapped[str] = mapped_column(String(32), nullable=False, default=_now)
     created_at: Mapped[str] = mapped_column(String(32), nullable=False, default=_now)
+    # ── 재현 가능 replay를 위한 스냅샷 컬럼 (nullable — 기존 레코드 호환)
+    threshold_snapshot: Mapped[Optional[str]] = mapped_column(Text)        # JSON ThresholdSet
+    best_bid_at_decision: Mapped[Optional[float]] = mapped_column(Float)   # 결정 시점 최우선 매수호가
+    best_ask_at_decision: Mapped[Optional[float]] = mapped_column(Float)   # 결정 시점 최우선 매도호가
+    depth_ratio_at_decision: Mapped[Optional[float]] = mapped_column(Float)
 
 
 class ToxicityEvent(Base):

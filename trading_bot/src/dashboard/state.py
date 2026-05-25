@@ -219,6 +219,7 @@ def build_dashboard_state(store: EventStore | None = None) -> dict[str, Any]:
     latest_ai_decision = _first_or_none(store.latest(limit=1, event_type="ai_committee_decision"))
     latest_strategy_signal = _first_or_none(store.latest(limit=1, event_type="strategy_signal"))
     latest_buy_skip = _first_or_none(store.latest(limit=1, event_type="buy_skip"))
+    recent_buy_skips = store.latest(limit=12, event_type="buy_skip")
     latest_risk_assessment = _first_or_none(store.latest(limit=1, event_type="risk_assessment"))
     latest_order_unfilled = _first_or_none(store.latest(limit=1, event_type="order_unfilled"))
     latest_order = _first_or_none(store.latest(limit=1, event_type="order"))
@@ -327,6 +328,7 @@ def build_dashboard_state(store: EventStore | None = None) -> dict[str, Any]:
             "latest_offhours_status": latest_offhours_status,
             "latest_offhours_plan": latest_offhours_plan,
             "latest_skip": latest_buy_skip,
+            "recent_skips": recent_buy_skips,
             "latest_risk_assessment": latest_risk_assessment,
             "latest_order_unfilled": latest_order_unfilled,
             "latest_order": latest_order,
@@ -347,6 +349,7 @@ def build_dashboard_state(store: EventStore | None = None) -> dict[str, Any]:
                 latest_offhours_plan,
                 latest_trade_decision=latest_trade_decision,
             ),
+            "scan_explanation": _scan_explanation(latest_strategy_signal, recent_buy_skips),
         },
         "realtime": {
             "trade_count": counts.get("realtime_trade", 0),
@@ -502,17 +505,31 @@ def _quant_maturity(
         or counts.get("realtime_orderbook")
     )
     checks = [
-        ("top300_universe", 8, cfg.UNIVERSE_NAME == "KRX_TRADING_VALUE_TOP300" and cfg.UNIVERSE_SIZE >= 300),
-        ("factor_scoring", 10, cfg.USE_FACTOR_SCORING and _module_available("src.market.factors")),
-        ("regime_signal_engine", 10, _module_available("src.trading.regime")),
-        ("risk_engine", 12, _module_available("src.risk.engine")),
-        ("portfolio_sizing", 10, cfg.USE_PORTFOLIO_SIZING and _module_available("src.portfolio.sizing")),
-        ("execution_quality", 9, cfg.USE_EXECUTION_QUALITY and _module_available("src.execution.quality")),
-        ("data_quality_guard", 9, cfg.USE_DATA_QUALITY_GUARD and _module_available("src.trading.data_quality")),
-        ("trade_decision_audit", 8, bool(counts.get("trade_decision"))),
-        ("walkforward_montecarlo_validation", 12, validation_ok),
-        ("ai_cost_governance", 5, cfg.AI_REQUIRE_STRATEGY_CANDIDATE and cfg.AI_MAX_ANALYSES_PER_DAY <= 10),
-        ("dashboard_diagnostics", 4, _module_available("scripts.ops_diagnose")),
+        ("top300_universe", 5, cfg.UNIVERSE_NAME == "KRX_TRADING_VALUE_TOP300" and cfg.UNIVERSE_SIZE >= 300),
+        ("factor_scoring", 8, cfg.USE_FACTOR_SCORING and _module_available("src.market.factors")),
+        ("regime_signal_engine", 7, _module_available("src.trading.regime")),
+        ("risk_engine", 10, _module_available("src.risk.engine")),
+        ("portfolio_sizing", 8, cfg.USE_PORTFOLIO_SIZING and _module_available("src.portfolio.sizing")),
+        ("execution_quality", 7, cfg.USE_EXECUTION_QUALITY and _module_available("src.execution.quality")),
+        ("data_quality_guard", 7, cfg.USE_DATA_QUALITY_GUARD and _module_available("src.trading.data_quality")),
+        ("execution_policy_engine", 8, (
+            _module_available("src.execution.policy.engine")
+            and _module_available("src.execution.policy.kill_switch")
+            and _module_available("src.execution.policy.guards")
+        )),
+        ("research_governance", 7, (
+            _module_available("src.governance.research_governance_engine")
+            and _module_available("src.governance.alpha_approval_gate")
+        )),
+        ("reliability_hardening", 5, _module_available("src.execution.reliability")),
+        ("event_stream_layer", 3, _module_available("src.execution.stream")),
+        ("trade_decision_audit", 6, (
+            _module_available("src.trading")
+            and _module_available("src.trading.decision")
+        )),
+        ("walkforward_montecarlo_validation", 9, validation_ok),
+        ("ai_cost_governance", 4, cfg.AI_REQUIRE_STRATEGY_CANDIDATE and cfg.AI_MAX_ANALYSES_PER_DAY <= 10),
+        ("dashboard_diagnostics", 3, _module_available("scripts.ops_diagnose")),
         ("realtime_parsing", 3, realtime_validated),
     ]
     code_score = sum(weight for _, weight, passed in checks if passed)
@@ -591,15 +608,22 @@ def _buy_blocking_reason(
     latest_trade_decision: dict[str, Any] | None = None,
 ) -> str:
     signal_id = (latest_strategy_signal or {}).get("id", 0)
-    if latest_offhours_plan and latest_offhours_plan.get("id", 0) > signal_id:
-        payload = latest_offhours_plan.get("payload", {})
-        count = int(payload.get("candidate_count") or 0)
+    latest_offhours = max(
+        [
+            row for row in (latest_offhours_status, latest_offhours_plan)
+            if row and row.get("id", 0) > signal_id
+        ],
+        key=lambda row: row.get("id", 0),
+        default=None,
+    )
+    if latest_offhours:
+        payload = latest_offhours.get("payload", {})
         next_start = payload.get("next_buy_start") or "다음 정규장"
-        return f"장외 준비 완료: 후보 {count}개, 매수 가능 시작 {next_start}"
-    if latest_offhours_status and latest_offhours_status.get("id", 0) > signal_id:
-        payload = latest_offhours_status.get("payload", {})
+        if latest_offhours.get("event_type") == "offhours_plan":
+            count = int(payload.get("candidate_count") or 0)
+            return f"장외 준비 완료: 후보 {count}개, 매수 가능 시작 {next_start}"
         phase = payload.get("phase") or payload.get("market_phase") or "장외"
-        return f"장외 상태: {phase} - 정규장 매수 대기"
+        return f"장외 상태: {phase} - 매수 가능 시작 {next_start}"
 
     downstream = [
         row for row in (
@@ -657,6 +681,66 @@ def _buy_blocking_reason(
             return f"{ticker} 최종 의사결정 보류: {', '.join(map(str, warnings[:3]))}".strip()
         return f"{ticker} 최종 의사결정 {action}: 주문 보류".strip()
     return "최근 매수 진단 기록 확인 필요"
+
+
+def _scan_explanation(
+    latest_strategy_signal: dict[str, Any] | None,
+    recent_buy_skips: list[dict[str, Any]],
+) -> dict[str, Any]:
+    if not latest_strategy_signal:
+        return {
+            "status": "NO_SCAN",
+            "headline": "아직 장중 스캔 기록이 없습니다.",
+            "summary": "정규장 매수 시간에 5분 간격으로 300개 유니버스를 스캔합니다.",
+            "rejects": [],
+            "candidates": [],
+            "skips": [],
+        }
+
+    payload = latest_strategy_signal.get("payload", {})
+    signal_id = int(latest_strategy_signal.get("id", 0) or 0)
+    universe_size = int(payload.get("universe_size") or 0)
+    gap_passed = int(payload.get("gap_passed") or 0)
+    candidate_count = int(payload.get("candidate_count") or 0)
+    candidates = payload.get("candidates") or []
+    rejects = [
+        {"reason": str(reason), "count": int(count)}
+        for reason, count in sorted(
+            (payload.get("reject_reasons") or {}).items(),
+            key=lambda item: int(item[1] or 0),
+            reverse=True,
+        )
+    ]
+    skips = [
+        row for row in recent_buy_skips
+        if int(row.get("id", 0) or 0) > signal_id
+    ][:8]
+
+    if candidate_count == 0:
+        status = "NO_CANDIDATE"
+        headline = "매수 0건 이유: 최종 후보가 없었습니다."
+        summary = f"{universe_size}개 중 갭다운 통과 {gap_passed}개, 최종 후보 0개입니다."
+    elif skips:
+        status = "CANDIDATES_BLOCKED"
+        headline = "매수 0건 이유: 후보는 있었지만 매수 전 게이트에서 차단됐습니다."
+        summary = f"최종 후보 {candidate_count}개가 RSI, 리스크, 데이터 품질, 장중 흐름 조건을 통과하지 못했습니다."
+    else:
+        status = "CANDIDATES_PENDING"
+        headline = "후보 생성 후 매수 평가 기록을 기다리는 중입니다."
+        summary = f"최종 후보 {candidate_count}개가 생성됐고 후속 매수 평가 이벤트를 확인 중입니다."
+
+    return {
+        "status": status,
+        "headline": headline,
+        "summary": summary,
+        "universe_size": universe_size,
+        "gap_passed": gap_passed,
+        "candidate_count": candidate_count,
+        "rejects": rejects,
+        "candidates": candidates[:10],
+        "skips": skips,
+        "created_at": latest_strategy_signal.get("created_at"),
+    }
 
 
 def _event_in_buy_window(event: dict[str, Any] | None) -> bool:

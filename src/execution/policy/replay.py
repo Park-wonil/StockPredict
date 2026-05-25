@@ -11,6 +11,8 @@ import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta, date
+
+_KST = timezone(timedelta(hours=9))
 from pathlib import Path
 from typing import Optional
 
@@ -35,8 +37,12 @@ class PolicyReplayEntry:
     warning_rules: list[str]
     policy_mode: str
     decided_at: str
-    fill_info: Optional[dict] = None      # fills 테이블 연계 (있으면)
-    order_events: Optional[list] = None   # order_events 연계 (있으면)
+    fill_info: Optional[dict] = None
+    order_events: Optional[list] = None
+    threshold_snapshot: Optional[dict] = None   # 결정 당시 threshold 재현
+    best_bid_at_decision: Optional[float] = None
+    best_ask_at_decision: Optional[float] = None
+    depth_ratio_at_decision: Optional[float] = None
 
     def explain(self) -> str:
         lines = [
@@ -92,12 +98,12 @@ class PolicyReplay:
         since_days: int = 7,
         limit: int = 50,
     ) -> list[PolicyReplayEntry]:
-        """특정 ticker의 최근 BLOCK/SHADOW_BLOCK 결정 목록."""
+        """특정 ticker의 최근 REJECT/SHADOW_REJECT 결정 목록."""
         cutoff = (datetime.now(timezone.utc) - timedelta(days=since_days)).isoformat()
         with self._db_conn() as conn:
             rows = conn.execute(
                 """SELECT * FROM policy_decisions
-                   WHERE ticker = ? AND verdict IN ('BLOCK','SHADOW_BLOCK')
+                   WHERE ticker = ? AND verdict IN ('REJECT','SHADOW_REJECT')
                      AND decided_at > ?
                    ORDER BY decided_at DESC LIMIT ?""",
                 (ticker, cutoff, limit),
@@ -112,14 +118,18 @@ class PolicyReplay:
         ticker: Optional[str] = None,
         limit: int = 200,
     ) -> list[PolicyReplayEntry]:
-        """일별 정책 결정 목록."""
+        """일별 정책 결정 목록 — KST 날짜 기준, UTC 범위 변환 후 쿼리."""
         if report_date is None:
-            report_date = date.today().isoformat()
-        date_start = f"{report_date}T00:00:00"
-        date_end   = f"{report_date}T23:59:59"
+            report_date = datetime.now(_KST).strftime("%Y-%m-%d")
 
-        conditions = ["decided_at BETWEEN ? AND ?"]
-        params: list = [date_start, date_end]
+        # KST 기준 자정 → UTC 변환 (SQLite는 UTC ISO 문자열로 저장)
+        kst_start = datetime.fromisoformat(f"{report_date}T00:00:00").replace(tzinfo=_KST)
+        kst_end   = datetime.fromisoformat(f"{report_date}T23:59:59").replace(tzinfo=_KST)
+        utc_start = kst_start.astimezone(timezone.utc).isoformat()
+        utc_end   = kst_end.astimezone(timezone.utc).isoformat()
+
+        conditions = ["decided_at >= ? AND decided_at <= ?"]
+        params: list = [utc_start, utc_end]
         if verdict_filter:
             conditions.append("verdict = ?")
             params.append(verdict_filter)
@@ -162,6 +172,14 @@ class PolicyReplay:
                 for e in events
             ]
 
+        threshold_snapshot: Optional[dict] = None
+        raw_ts = dec["threshold_snapshot"] if "threshold_snapshot" in dec.keys() else None
+        if raw_ts:
+            try:
+                threshold_snapshot = json.loads(raw_ts)
+            except Exception:
+                pass
+
         return PolicyReplayEntry(
             order_id=dec["order_id"],
             decision_id=dec["decision_id"],
@@ -181,6 +199,10 @@ class PolicyReplay:
             decided_at=dec["decided_at"],
             fill_info=fill_info,
             order_events=ev_list,
+            threshold_snapshot=threshold_snapshot,
+            best_bid_at_decision=dec["best_bid_at_decision"] if "best_bid_at_decision" in dec.keys() else None,
+            best_ask_at_decision=dec["best_ask_at_decision"] if "best_ask_at_decision" in dec.keys() else None,
+            depth_ratio_at_decision=dec["depth_ratio_at_decision"] if "depth_ratio_at_decision" in dec.keys() else None,
         )
 
     @contextmanager

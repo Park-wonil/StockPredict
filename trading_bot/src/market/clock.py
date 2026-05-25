@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
+import os
 
 import pytz
 
@@ -10,6 +11,27 @@ KST = pytz.timezone("Asia/Seoul")
 BUY_START = time(9, 0)
 BUY_END = time(15, 0)
 MONITOR_END = time(15, 20)
+
+# KRX holidays that are operationally critical for scheduler gating.
+# Keep this conservative and allow runtime extension through
+# STOCKPREDICT_MARKET_HOLIDAYS=YYYY-MM-DD,YYYY-MM-DD.
+_KRX_HOLIDAYS = {
+    date(2026, 1, 1),
+    date(2026, 2, 16),
+    date(2026, 2, 17),
+    date(2026, 2, 18),
+    date(2026, 3, 2),
+    date(2026, 5, 1),
+    date(2026, 5, 5),
+    date(2026, 5, 25),
+    date(2026, 8, 17),
+    date(2026, 9, 24),
+    date(2026, 9, 25),
+    date(2026, 10, 5),
+    date(2026, 10, 9),
+    date(2026, 12, 25),
+    date(2026, 12, 31),
+}
 
 
 @dataclass(frozen=True)
@@ -32,7 +54,8 @@ def build_market_clock(now: datetime | None = None) -> dict:
         "phase": phase,
         "label": label,
         "is_buy_window": phase == "BUY_WINDOW",
-        "is_monitor_window": _is_weekday(current.date()) and BUY_START <= current.time() <= MONITOR_END,
+        "is_monitor_window": _is_trading_day(current.date()) and BUY_START <= current.time() <= MONITOR_END,
+        "is_trading_day": _is_trading_day(current.date()),
         "next_buy_start": next_start.isoformat(timespec="seconds"),
         "next_action": _next_action(phase, next_start),
     }
@@ -49,7 +72,7 @@ def _as_kst(value: datetime) -> datetime:
 
 
 def _phase(now: datetime) -> tuple[str, str]:
-    if not _is_weekday(now.date()):
+    if not _is_trading_day(now.date()):
         return "CLOSED_DAY", "휴장일/주말"
     t = now.time()
     if t < BUY_START:
@@ -63,10 +86,10 @@ def _phase(now: datetime) -> tuple[str, str]:
 
 def _next_buy_start(now: datetime) -> datetime:
     target_day = now.date()
-    if _is_weekday(target_day) and now.time() < BUY_START:
+    if _is_trading_day(target_day) and now.time() < BUY_START:
         return _combine(target_day, BUY_START)
     target_day += timedelta(days=1)
-    while not _is_weekday(target_day):
+    while not _is_trading_day(target_day):
         target_day += timedelta(days=1)
     return _combine(target_day, BUY_START)
 
@@ -77,6 +100,24 @@ def _combine(day: date, value: time) -> datetime:
 
 def _is_weekday(day: date) -> bool:
     return day.weekday() < 5
+
+
+def _is_trading_day(day: date) -> bool:
+    return _is_weekday(day) and day not in _holiday_set()
+
+
+def _holiday_set() -> set[date]:
+    holidays = set(_KRX_HOLIDAYS)
+    raw = os.getenv("STOCKPREDICT_MARKET_HOLIDAYS", "")
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            holidays.add(date.fromisoformat(item))
+        except ValueError:
+            continue
+    return holidays
 
 
 def _next_action(phase: str, next_start: datetime) -> str:

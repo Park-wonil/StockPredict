@@ -52,6 +52,76 @@ KST = pytz.timezone('Asia/Seoul')
 # ── 전역 상태 ─────────────────────────────────────────────────────────────────
 _candidates: list[dict] = []
 _last_offhours_phase_key: str | None = None
+_last_scan_slack_key: str | None = None
+
+
+def _format_scan_summary(
+    signal: dict,
+    *,
+    bought_count: int | None = None,
+    skips: list[dict] | None = None,
+) -> str:
+    payload = signal.get("payload", {}) if signal else {}
+    rejects = payload.get("reject_reasons") or {}
+    candidates = payload.get("candidates") or []
+    reject_text = ", ".join(
+        f"{k} {v}" for k, v in sorted(rejects.items(), key=lambda item: item[1], reverse=True)[:4]
+    ) or "없음"
+    candidate_text = ", ".join(
+        f"{c.get('name') or c.get('ticker')}({c.get('ticker')}) {float(c.get('gap_pct') or 0):+.1f}%"
+        for c in candidates[:5]
+    ) or "없음"
+    bought_text = "" if bought_count is None else f"\n• 모의매수 발생: {bought_count}건"
+    skip_text = ""
+    if skips:
+        skip_text = "\n• 매수 전 차단: " + ", ".join(
+            f"{(row.get('payload') or {}).get('name') or (row.get('payload') or {}).get('ticker')}"
+            f"/{(row.get('payload') or {}).get('reason', 'unknown')}"
+            for row in skips[:5]
+        )
+    return (
+        "📊 *장중 스캔 요약*\n"
+        f"• 대상: {payload.get('universe_name', cfg.UNIVERSE_NAME)} {payload.get('universe_size', cfg.UNIVERSE_SIZE)}개\n"
+        f"• 갭다운 통과: {payload.get('gap_passed', 0)}개\n"
+        f"• 최종 후보: {payload.get('candidate_count', len(candidates))}개\n"
+        f"• 주요 탈락: {reject_text}\n"
+        f"• 후보: {candidate_text}"
+        f"{bought_text}"
+        f"{skip_text}"
+    )
+
+
+def _maybe_send_scan_summary(slack, *, bought_count: int | None = None) -> None:
+    """Send a throttled operator-visible scan explanation to Slack."""
+    global _last_scan_slack_key
+    if not slack:
+        return
+    try:
+        from src.core import EventStore
+        latest = EventStore().latest(limit=1, event_type="strategy_signal")
+        signal = latest[0] if latest else None
+        payload = signal.get("payload", {}) if signal else {}
+        signal_id = int((signal or {}).get("id", 0) or 0)
+        skips = [
+            row for row in EventStore().latest(limit=8, event_type="buy_skip")
+            if int(row.get("id", 0) or 0) > signal_id
+        ]
+        now_dt = datetime.now(KST)
+        bucket = now_dt.strftime("%Y%m%d%H")
+        candidate_count = int(payload.get("candidate_count") or 0)
+        gap_passed = int(payload.get("gap_passed") or 0)
+        # No-candidate scans are sent at most hourly. Candidate scans are sent
+        # when the count changes, so the operator can distinguish "no signal"
+        # from downstream buy blocking without watching SQLite.
+        key = f"{bucket}:{gap_passed}:{candidate_count}:{bought_count}"
+        if candidate_count == 0:
+            key = f"{bucket}:no_candidates"
+        if key == _last_scan_slack_key:
+            return
+        _last_scan_slack_key = key
+        slack.send(_format_scan_summary(signal or {}, bought_count=bought_count, skips=skips))
+    except Exception:
+        logger.debug("장중 스캔 Slack 요약 전송 실패", exc_info=True)
 
 
 def _init_telemetry() -> None:
@@ -161,10 +231,12 @@ def job_scan_and_buy(screener, trader, slack):
 
     if not _candidates:
         logger.debug("스캔 %s — 후보 없음", now_dt.strftime("%H:%M"))
+        _maybe_send_scan_summary(slack, bought_count=0)
         return
 
     logger.info("스캔 %s — %d종목 후보", now_dt.strftime("%H:%M"), len(_candidates))
     bought = trader.evaluate_and_buy(_candidates)
+    _maybe_send_scan_summary(slack, bought_count=len(bought))
     if bought:
         logger.info("매수 완료: %d종목", len(bought))
 
@@ -249,9 +321,8 @@ def job_ai_committee_candidates():
 
 def job_monitor(trader):
     """익절/손절 모니터링 (30초 간격)"""
-    now = datetime.now(KST).time()
-    from datetime import time as dtime
-    if now < dtime(9, 10) or now > dtime(15, 20):
+    clock = build_market_clock()
+    if not clock["is_monitor_window"]:
         return
 
     open_count = sum(1 for p in trader.positions if p.is_open)
@@ -265,12 +336,20 @@ def job_monitor(trader):
 
 def job_eod_close(trader):
     """15:20 — 잔여 포지션 강제 청산"""
+    clock = build_market_clock()
+    if not clock["is_trading_day"]:
+        logger.info("휴장일 — 장마감 청산 스킵 | %s", clock["label"])
+        return
     logger.info("15:20 — 장마감 전 잔여 포지션 청산")
     trader.close_all_eod()
 
 
 def job_daily_report(trader, sheets, slack):
     """15:40 — 일일 손익 보고서 발송"""
+    clock = build_market_clock()
+    if not clock["is_trading_day"]:
+        logger.info("휴장일 — 일일 보고서 스킵 | %s", clock["label"])
+        return
     logger.info("15:40 — 일일 손익 보고서 생성")
     summary = trader.daily_summary()
 
@@ -287,6 +366,19 @@ def job_daily_report(trader, sheets, slack):
         slack.send_daily_report(summary)
 
 
+def job_slack_reliability(slack):
+    """Retry queued Slack alerts and detect missing trade alerts."""
+    if not slack:
+        return
+    try:
+        slack.flush_pending()
+        missing = slack.detect_missing_trade_alerts()
+        if missing:
+            logger.warning("Slack 매매 알림 누락 후보: %s", ",".join(missing[:10]))
+    except Exception as exc:
+        logger.warning("Slack reliability 점검 실패: %s", exc)
+
+
 # ── 스케줄러 설정 ─────────────────────────────────────────────────────────────
 
 def run_scheduler(dry_run: bool = False, realtime_monitor: bool = True):
@@ -295,6 +387,10 @@ def run_scheduler(dry_run: bool = False, realtime_monitor: bool = True):
 
     cfg.validate()
     kis, screener, trader, slack = build_components(dry_run=dry_run)
+    try:
+        trader.validate_restart_state()
+    except Exception as _recovery_err:
+        logger.warning("재시작 상태 점검 실패: %s", _recovery_err)
 
     # ── 대시보드에 Trader 참조 주입 (실시간 포지션 API) ────────────────────────
     try:
@@ -350,6 +446,11 @@ def run_scheduler(dry_run: bool = False, realtime_monitor: bool = True):
         lambda: job_monitor(trader),
         'interval', seconds=monitor_interval,
         id='monitor',
+    )
+    scheduler.add_job(
+        lambda: job_slack_reliability(slack),
+        'interval', minutes=1,
+        id='slack_reliability',
     )
     # 15:20 장마감 전 청산
     scheduler.add_job(

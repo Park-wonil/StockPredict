@@ -1,5 +1,6 @@
 """Adaptive Execution Policy Engine."""
 from src.execution.policy.engine import AdaptiveExecutionPolicyEngine, OrderRequest, PolicyDecisionResult
+from src.execution.policy.controller import AdaptiveExecutionController, ExecutionBlockedError, ControllerResult
 from src.execution.policy.manager import ExecutionPolicyManager
 from src.execution.policy.regime import RegimeClassifier
 from src.execution.policy.thresholds import DynamicThresholdEngine, ThresholdSet
@@ -12,6 +13,9 @@ from src.execution.policy.replay import PolicyReplay
 
 __all__ = [
     "AdaptiveExecutionPolicyEngine",
+    "AdaptiveExecutionController",
+    "ExecutionBlockedError",
+    "ControllerResult",
     "ExecutionPolicyManager",
     "OrderRequest",
     "PolicyDecisionResult",

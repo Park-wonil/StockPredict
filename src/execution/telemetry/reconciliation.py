@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from src.execution.telemetry.db import get_engine
 
@@ -63,7 +64,13 @@ class ReconciliationResult:
 
 
 class BrokerReconciliation:
-    """KIS broker API와 내부 fills 대사."""
+    """KIS broker API와 내부 fills 대사.
+
+    Authority model:
+      Broker is the single source of truth for executed quantities.
+      Internal fills table is the working record.
+      When they diverge, broker wins — use apply_broker_truth() to repair.
+    """
 
     def __init__(self, broker: Any) -> None:
         self.broker = broker
@@ -73,6 +80,80 @@ class BrokerReconciliation:
         internal = self._load_internal(date_str)
         broker = self._load_broker(date_str)
         return self._compare(date_str, internal, broker)
+
+    def apply_broker_truth(
+        self,
+        result: ReconciliationResult,
+        *,
+        dry_run: bool = True,
+    ) -> int:
+        """Broker truth 기준으로 내부 fills를 수정.
+
+        MISSING_INTERNAL 항목에 대해 synthetic fill 레코드를 삽입.
+        dry_run=True(기본값): 실행하지 않고 수정 대상 수만 반환.
+        dry_run=False: 실제 INSERT 실행 — 운영자가 수동으로 호출해야 함.
+
+        반환값: 수정 대상 건수.
+        """
+        missing_internal = [
+            d for d in result.discrepancies
+            if d.discrepancy_type == "MISSING_INTERNAL" and d.broker_qty > 0
+        ]
+        if dry_run:
+            if missing_internal:
+                _log.warning(
+                    "[RECON-REPAIR] dry_run: %d MISSING_INTERNAL items would be inserted",
+                    len(missing_internal),
+                )
+            return len(missing_internal)
+
+        inserted = 0
+        engine = get_engine()
+        now = datetime.now(timezone.utc).isoformat()
+        for disc in missing_internal:
+            try:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text("""
+                            INSERT INTO fills
+                            (fill_id, order_id, order_no, ticker, side,
+                             fill_qty, fill_price, fill_value_krw, commission_krw,
+                             net_value_krw, filled_at, received_at, created_at,
+                             is_dry_run, extra)
+                            VALUES
+                            (:fill_id, :order_id, :order_no, :ticker, :side,
+                             :fill_qty, :fill_price, :fill_value, :commission,
+                             :net_value, :filled_at, :received_at, :created_at,
+                             0, :extra)
+                        """),
+                        {
+                            "fill_id":     f"RECON-{disc.order_no}-{inserted}",
+                            "order_id":    f"RECON-{disc.order_no}",
+                            "order_no":    disc.order_no,
+                            "ticker":      disc.ticker,
+                            "side":        disc.side,
+                            "fill_qty":    disc.broker_qty,
+                            "fill_price":  disc.broker_price,
+                            "fill_value":  disc.broker_qty * disc.broker_price,
+                            "commission":  0.0,
+                            "net_value":   disc.broker_qty * disc.broker_price,
+                            "filled_at":   now,
+                            "received_at": now,
+                            "created_at":  now,
+                            "extra":       '{"source":"broker_reconciliation"}',
+                        },
+                    )
+                _log.critical(
+                    "[RECON-REPAIR] synthetic fill inserted: %s %s %s qty=%d price=%.0f",
+                    disc.order_no, disc.ticker, disc.side,
+                    disc.broker_qty, disc.broker_price,
+                )
+                inserted += 1
+            except Exception as e:
+                _log.error(
+                    "[RECON-REPAIR] insert failed %s: %s", disc.order_no, e
+                )
+        return inserted
 
     def reconcile_order(self, order_no: str) -> ReconciliationResult:
         """단일 주문번호 대사."""

@@ -46,7 +46,24 @@
       "Bash(sqlite3 /Users/wonilpark/StockPredict/data/trading.db \"SELECT COUNT\\(*\\) as count, side FROM trades GROUP BY side\")",
       "Bash(sqlite3 /Users/wonilpark/StockPredict/data/trading.db \"SELECT COUNT\\(*\\) FROM trades WHERE pnl_krw IS NOT NULL\")",
       "Bash(sqlite3 /Users/wonilpark/StockPredict/trading_bot/data/trading_bot.sqlite3 \"SELECT COUNT\\(*\\) FROM trades\")",
-      "Bash(sqlite3 *)"
+      "Bash(sqlite3 *)",
+      "Bash(lsof *)",
+      "Bash(ps *)",
+      "Bash(kill 58499)",
+      "Bash(kill 62694)",
+      "Bash(kill 62663)",
+      "Bash(nohup .venv/bin/python main.py --dashboard-server --paper-orders)",
+      "Bash(launchctl print *)",
+      "Bash(kill 62728)",
+      "Bash(launchctl kickstart *)",
+      "Bash(.venv/bin/python *)",
+      "Bash(trading_bot/.venv/bin/python scripts/quant_validate.py --strategy baseline --top-n 30 --mc-sims 1000)",
+      "Bash(jobs -l)",
+      "Bash(trading_bot/.venv/bin/python *)",
+      "Bash(echo \"bg PID: $!\")",
+      "Bash(awk '{print $2, $3, $10, substr\\($0, index\\($0,$11\\)\\)}')",
+      "Bash(pmset -g batt)",
+      "Bash(pmset -g)"
     ]
   }
 }

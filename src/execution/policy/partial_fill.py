@@ -18,6 +18,7 @@ _log = logging.getLogger("execution.policy.partial_fill")
 
 _DEFAULT_TIMEOUT_SEC  = 30.0   # 마지막 체결 후 30초
 _DEFAULT_MIN_COMPLETE = 0.10   # 10% 미만이면 즉시 취소 후보
+_TERMINAL_TTL_SEC     = 300.0  # TIMED_OUT 기록 5분 보관 후 pruning
 
 
 @dataclass
@@ -69,11 +70,17 @@ class PartialFillTimeoutHandler:
         self._cancel_cb     = cancel_callback
         self._lock          = threading.Lock()
         self._states: dict[str, PartialFillState] = {}
+        # terminal_ts: order_id → monotonic ts when TIMED_OUT was set
+        # Prevents fill-after-timeout from being silently dropped
+        self._terminal_ts: dict[str, float] = {}
 
     # ── lifecycle ──────────────────────────────────────────────────────────────
 
     def register(self, order_id: str, ticker: str, requested_qty: int, side: str) -> None:
         with self._lock:
+            if order_id in self._states:
+                _log.debug("[PF] already registered %s — skipped", order_id)
+                return
             self._states[order_id] = PartialFillState(
                 order_id=order_id,
                 ticker=ticker,
@@ -84,6 +91,16 @@ class PartialFillTimeoutHandler:
 
     def on_fill(self, order_id: str, filled_qty: int) -> None:
         with self._lock:
+            # fill-after-timeout guard: order was already TIMED_OUT
+            if order_id in self._terminal_ts:
+                elapsed = time.monotonic() - self._terminal_ts[order_id]
+                _log.warning(
+                    "[PF] FILL_AFTER_TIMEOUT order_id=%s qty=%d "
+                    "elapsed_since_timeout=%.1fs — fill ignored in PF handler",
+                    order_id, filled_qty, elapsed,
+                )
+                return
+
             state = self._states.get(order_id)
             if state is None:
                 return
@@ -148,6 +165,8 @@ class PartialFillTimeoutHandler:
                 if oid in self._states:
                     self._states[oid].status = "TIMED_OUT"
                     self._states.pop(oid)
+                    self._terminal_ts[oid] = time.monotonic()
+            self._prune_terminal()
 
             _log.warning(
                 "[PF] timeout %s ticker=%s filled=%d/%d rate=%.1f%% elapsed=%.1fs",
@@ -165,6 +184,19 @@ class PartialFillTimeoutHandler:
 
     def _min_completion_threshold(self, state: PartialFillState) -> float:
         return self._min_complete
+
+    def _prune_terminal(self) -> None:
+        now = time.monotonic()
+        with self._lock:
+            stale = [k for k, ts in self._terminal_ts.items()
+                     if now - ts > _TERMINAL_TTL_SEC]
+            for k in stale:
+                del self._terminal_ts[k]
+
+    def is_terminal(self, order_id: str) -> bool:
+        """Return True if order was already TIMED_OUT (fill-after-timeout check)."""
+        with self._lock:
+            return order_id in self._terminal_ts
 
     # ── 조회 ──────────────────────────────────────────────────────────────────
 
